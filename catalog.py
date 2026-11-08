@@ -76,6 +76,14 @@ def guess_genre(subjects):
     return None
 
 
+def guess_category(genre):
+    """Poetry and drama don't fit either side, so they are left for the user."""
+    if genre is None or genre in ("Poetry", "Drama"):
+        return None
+    fiction = {name for name, _ in FICTION_GENRES} | {"Fiction"}
+    return "Fiction" if genre in fiction else "Non-fiction"
+
+
 def _isbn_in(query):
     digits = re.sub(r"[\s-]", "", query)
     return digits if re.fullmatch(r"\d{9}[\dXx]|\d{13}", digits) else None
@@ -92,13 +100,15 @@ def search_books(query):
         authors = doc.get("author_name") or []
         year = doc.get("first_publish_year")
         cover = doc.get("cover_i")
+        genre = guess_genre(doc.get("subject"))
         results.append({
             "title": doc.get("title"),
             # Only the first author, so the by-author chart groups cleanly.
             "author": authors[0] if authors else None,
             "pub_year": year if year and 0 <= year <= date.today().year + 1 else None,
             "pages": doc.get("number_of_pages_median"),
-            "genre": guess_genre(doc.get("subject")),
+            "genre": genre,
+            "category": guess_category(genre),
             "cover_url": "https://covers.openlibrary.org/b/id/{}-M.jpg".format(cover) if cover else None,
             "ol_key": doc.get("key"),
             # A work has many editions, so an ISBN is kept only if the user gave one.

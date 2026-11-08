@@ -19,7 +19,7 @@ STATIC_FILES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 MAX_BODY = 1024 * 1024
-FILTERS = ("status", "year", "genre", "country")
+FILTERS = ("status", "year", "category", "genre", "country")
 
 
 class BadRequest(ValueError):
@@ -207,6 +207,7 @@ def main():
     default_db = ROOT / "data" / ("dev.db" if args.dev else "books.db")
     db_path = Path(os.environ.get("BOOK_TRACKER_DB", default_db))
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    store.backup_if_upgrading(db_path)
     conn = store.connect(db_path)
     store.init_db(conn)
     conn.close()

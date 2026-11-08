@@ -37,6 +37,7 @@
       <div class="toolbar">
         <label>Finished in <select id="f-year"></select></label>
         <label>Status <select id="f-status"></select></label>
+        <label>Type <select id="f-category"></select></label>
         <label>Genre <select id="f-genre"></select></label>
         <label>Country <select id="f-country"></select></label>
         <button id="add-widget" class="push-right">Add chart</button>
@@ -71,22 +72,33 @@
         </select>
       </label>
       <label>Pages <input name="pages" type="number" min="1"></label>
-      <label>Current page <input name="current_page" type="number" min="0"></label>
+      <label>Type
+        <select name="category">
+          <option value="">Not set</option>
+          <option value="Fiction">Fiction</option>
+          <option value="Non-fiction">Non-fiction</option>
+        </select>
+      </label>
       <label>Genre <input name="genre" list="genre-options"></label>
       <label>Author's country <input name="country" list="country-options"></label>
       <label>Publication year <input name="pub_year" type="number" min="0"></label>
-      <label>Rating
-        <select name="rating">
-          <option value="">No rating</option>
-          <option value="1">1 ★</option>
-          <option value="2">2 ★</option>
-          <option value="3">3 ★</option>
-          <option value="4">4 ★</option>
-          <option value="5">5 ★</option>
+      <label>Rating (1 to 5, like 4.2) <input name="rating" type="number" min="1" max="5" step="0.1"></label>
+      <label>How it came to me
+        <select name="origin">
+          <option value="">Not set</option>
+          <option value="gift">Gift</option>
+          <option value="recommendation">Recommendation</option>
         </select>
       </label>
-      <label>Started <input name="started_on" type="date"></label>
-      <label>Finished <input name="finished_on" type="date"></label>
+      <label>Who or where it came from <input name="origin_detail" list="origin-options"></label>
+      <div class="wide readings">
+        <div class="readings-head">
+          <span>Times I've read it</span>
+          <button type="button" id="add-reading">Add a reading</button>
+        </div>
+        <div id="readings-list"></div>
+      </div>
+      <label class="wide">Most relevant phrase <textarea name="quote" rows="2"></textarea></label>
       <label class="wide">Notes <textarea name="notes" rows="2"></textarea></label>
       <p id="form-error" class="error wide" role="alert" hidden></p>
       <div class="form-actions wide">
@@ -96,6 +108,8 @@
     </form>
     <datalist id="genre-options"></datalist>
     <datalist id="country-options"></datalist>
+    <datalist id="place-options"></datalist>
+    <datalist id="origin-options"></datalist>
   </dialog>
 
   <div id="tip" class="tip" hidden></div>
