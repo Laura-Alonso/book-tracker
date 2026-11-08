@@ -6,7 +6,7 @@ const state = {
   widgets: [],
   stats: new Map(),
   summary: null,
-  filters: { status: "read", year: "", genre: "", country: "" },
+  filters: { status: "read", year: "", category: "", genre: "", country: "" },
   libStatus: "all",
   libQuery: "",
   libSort: "added",
@@ -79,6 +79,7 @@ function formatValue(value, metric) {
 
 function metricUnit(value, metric) {
   if (metric === "books") return value === 1 ? "book" : "books";
+  if (metric === "reads") return value === 1 ? "time" : "times";
   if (metric === "pages" || metric === "avg_pages") return value === 1 ? "page" : "pages";
   return "★";
 }
@@ -110,6 +111,8 @@ function fillDatalists() {
   const genres = [...new Set([...state.meta.common_genres, ...state.meta.genres])].sort();
   $("#genre-options").replaceChildren(...genres.map((value) => h("option", { value })));
   $("#country-options").replaceChildren(...state.meta.countries.map((value) => h("option", { value })));
+  $("#place-options").replaceChildren(...state.meta.places.map((value) => h("option", { value })));
+  $("#origin-options").replaceChildren(...state.meta.origin_details.map((value) => h("option", { value })));
 }
 
 // --- Library ---------------------------------------------------------------
@@ -163,8 +166,9 @@ function coverImage(url) {
 function bookRow(book) {
   const details = [
     book.author, book.pub_year, book.pages ? `${num(book.pages)} pages` : null,
-    book.genre, book.country,
+    book.category, book.genre, book.country, originText(book),
   ].filter(Boolean).join(" · ");
+  const history = readingSummary(book);
 
   const statusSelect = h("select", {
     "aria-label": `Status of ${book.title}`,
@@ -176,23 +180,36 @@ function bookRow(book) {
     h("div", {},
       h("button", { class: "book-title", text: book.title, onclick: () => openBookDialog(book) }),
       h("div", { class: "book-meta", text: details }),
-      progressBar(book)),
+      history ? h("div", { class: "book-meta", text: history }) : null,
+      book.quote ? h("div", { class: "book-quote", text: `“${book.quote}”` }) : null),
     h("span", { class: "rating", text: book.rating ? `${book.rating} ★` : "" }),
     statusSelect);
 }
 
-function progressBar(book) {
-  if (book.status !== "reading" || !book.pages || book.current_page === null) return null;
-  const percent = Math.min(100, Math.round((book.current_page / book.pages) * 100));
-  return h("div", { class: "progress" },
-    h("div", { class: "progress-track" }, h("div", { class: "progress-fill", style: `width:${percent}%` })),
-    h("span", { text: `${num(book.current_page)} of ${num(book.pages)} (${percent}%)` }));
+function originText(book) {
+  const kind = book.origin ? capitalize(book.origin) : "";
+  if (!book.origin_detail) return kind || null;
+  return kind ? `${kind} from ${book.origin_detail}` : `From ${book.origin_detail}`;
+}
+
+function readingSummary(book) {
+  const finished = book.readings.filter((reading) => reading.finished_on);
+  if (!finished.length) return null;
+  const last = finished[finished.length - 1];
+  const count = finished.length > 1 ? `Read ${finished.length} times, last on ${last.finished_on}` : `Finished ${last.finished_on}`;
+  return [count, last.place, last.format].filter(Boolean).join(" · ");
 }
 
 async function changeStatus(book, status) {
-  const updated = { ...book, status };
-  if (status === "read" && !book.finished_on) updated.finished_on = today();
-  if (status === "reading" && !book.started_on) updated.started_on = today();
+  const readings = book.readings.map((reading) => ({ ...reading }));
+  const open = readings.find((reading) => !reading.finished_on);
+  if (status === "read") {
+    if (open) open.finished_on = today();
+    else if (!readings.length) readings.push({ finished_on: today() });
+  }
+  // Going back to "reading" on a finished book starts a re-read.
+  if (status === "reading" && !open) readings.push({ started_on: today() });
+  const updated = { ...book, status, readings };
   try {
     await api(`/api/books/${book.id}`, "PUT", updated);
   } catch (error) {
@@ -228,8 +245,35 @@ function openBookDialog(book) {
       if (field.name) setField(field.name, book[field.name]);
     }
   }
+  $("#readings-list").replaceChildren();
+  if (book) book.readings.forEach(addReadingRow);
   $("#book-dialog").showModal();
   (book ? form.elements.title : $("#lookup-q")).focus();
+}
+
+function addReadingRow(reading = {}) {
+  const dateInput = (field) => h("input", { type: "date", value: reading[field] || "", "data-field": field });
+  const place = h("input", { type: "text", value: reading.place || "", "data-field": "place" });
+  place.setAttribute("list", "place-options");
+  const format = h("select", { "data-field": "format" },
+    h("option", { value: "", text: "Not set" }),
+    ...state.meta.formats.map((value) => h("option", { value, text: value, selected: value === reading.format })));
+  const row = h("div", { class: "reading-row" },
+    h("label", {}, "Started", dateInput("started_on")),
+    h("label", {}, "Finished", dateInput("finished_on")),
+    h("label", {}, "Place", place),
+    h("label", {}, "Format", format),
+    h("button", { type: "button", class: "ghost", text: "✕", "aria-label": "Remove this reading", onclick: () => row.remove() }));
+  $("#readings-list").append(row);
+  return row;
+}
+
+function readingsFromForm() {
+  return [...document.querySelectorAll(".reading-row")].map((row) => {
+    const reading = {};
+    row.querySelectorAll("[data-field]").forEach((input) => { reading[input.dataset.field] = input.value || null; });
+    return reading;
+  }).filter((reading) => Object.values(reading).some(Boolean));
 }
 
 async function runLookup(event) {
@@ -264,7 +308,7 @@ function resultRow(result) {
 
 async function pickResult(result) {
   picked = result;
-  for (const field of ["title", "author", "pages", "genre", "pub_year"]) setField(field, result[field]);
+  for (const field of ["title", "author", "pages", "category", "genre", "pub_year"]) setField(field, result[field]);
   setField("country", "");
   $("#lookup-results").replaceChildren();
   form.elements.title.focus();
@@ -289,7 +333,7 @@ async function pickResult(result) {
 
 function bookFromForm() {
   const base = state.editingBook || picked || {};
-  const book = { cover_url: base.cover_url, ol_key: base.ol_key, isbn: base.isbn };
+  const book = { cover_url: base.cover_url, ol_key: base.ol_key, isbn: base.isbn, readings: readingsFromForm() };
   for (const field of form.elements) {
     if (field.name) book[field.name] = field.value === "" ? null : field.value;
   }
@@ -326,8 +370,14 @@ async function deleteBook() {
 
 function prefillDates() {
   const status = form.elements.status.value;
-  if (status === "read" && !form.elements.finished_on.value) setField("finished_on", today());
-  if (status === "reading" && !form.elements.started_on.value) setField("started_on", today());
+  const rows = [...document.querySelectorAll(".reading-row")];
+  const finishedInput = (row) => row.querySelector('[data-field="finished_on"]');
+  const open = rows.find((row) => !finishedInput(row).value);
+  if (status === "read") {
+    if (open) finishedInput(open).value = today();
+    else if (!rows.length) addReadingRow({ finished_on: today() });
+  }
+  if (status === "reading" && !open) addReadingRow({ started_on: today() });
 }
 
 // --- Dashboard filters -----------------------------------------------------
@@ -349,6 +399,7 @@ function fillFilterOptions() {
   const statuses = state.meta.statuses.map((value) => ({ value, label: capitalize(value) }));
   fillSelect("#f-year", "year", asOptions(state.meta.years), "Any year");
   fillSelect("#f-status", "status", statuses, "All statuses");
+  fillSelect("#f-category", "category", asOptions(state.meta.categories), "All types");
   fillSelect("#f-genre", "genre", asOptions(state.meta.genres), "All genres");
   fillSelect("#f-country", "country", asOptions(state.meta.countries), "All countries");
 }
@@ -397,6 +448,7 @@ function drawDashboard() {
   const { summary } = state;
   $("#kpis").replaceChildren(
     kpi("Books", formatValue(summary.books, "books")),
+    kpi("Times read", formatValue(summary.reads, "reads")),
     kpi("Pages", formatValue(summary.pages, "pages")),
     kpi("Average length", summary.avg_pages === null ? "–" : `${num(summary.avg_pages)} pages`),
     kpi("Average rating", summary.avg_rating === null ? "–" : `${summary.avg_rating.toFixed(1)} ★`));
@@ -677,11 +729,12 @@ function wire() {
   form.elements.status.addEventListener("change", prefillDates);
   $("#delete-book").addEventListener("click", deleteBook);
   $("#add-widget").addEventListener("click", addWidget);
+  $("#add-reading").addEventListener("click", () => addReadingRow());
 
   $("#lib-query").addEventListener("input", (event) => { state.libQuery = event.target.value; renderLibrary(); });
   $("#lib-sort").addEventListener("change", (event) => { state.libSort = event.target.value; renderLibrary(); });
 
-  for (const key of ["year", "status", "genre", "country"]) {
+  for (const key of ["year", "status", "category", "genre", "country"]) {
     $(`#f-${key}`).addEventListener("change", (event) => {
       state.filters[key] = event.target.value;
       loadDashboard();

@@ -25,6 +25,7 @@ To add a dashboard breakdown, add one entry to `DIMENSIONS` in `store.py`. Prefe
 ## Working rules
 
 - **Commits:** commit or push only when the user asks.
+- **Pushes:** never push without the user's explicit approval for that specific push. Earlier approval doesn't carry over, and a request to commit is not approval to push.
 - **Branches:** `main` is production and `develop` is development. Work on `develop` and merge to `main` only when the user asks to release. Use `--dev` for manual testing so the real library in `data/books.db` isn't touched.
 - **Dependencies:** stay on the Python standard library and plain JavaScript. Ask before adding anything, and explain why it's worth it.
 - **Direction:** the app may be shared with others one day, so avoid assuming a single reader where that's cheap. Don't build logins or hosting until asked.

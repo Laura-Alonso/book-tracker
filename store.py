@@ -1,43 +1,98 @@
 """SQLite storage, validation and dashboard statistics."""
+import shutil
 import sqlite3
 from collections import namedtuple
 from datetime import date
 
 STATUSES = ("pending", "reading", "read", "abandoned")
+CATEGORIES = ("Fiction", "Non-fiction")
+ORIGINS = ("gift", "recommendation")
+FORMATS = ("Paper", "Ebook", "Audiobook")
+MAX_READINGS = 100
+SCHEMA_VERSION = 3
 
 BOOK_COLUMNS = (
-    "title", "author", "status", "pages", "current_page", "genre", "country",
-    "pub_year", "rating", "started_on", "finished_on", "isbn", "cover_url",
-    "ol_key", "notes",
+    "title", "author", "status", "pages", "category", "genre", "country",
+    "pub_year", "rating", "origin", "origin_detail", "isbn", "cover_url",
+    "ol_key", "quote", "notes",
 )
 
-SCHEMA = """
-CREATE TABLE books (
+# The tables below describe schema version 2. New databases are created at
+# that version and then go through the same migrations as existing ones.
+
+BOOKS_TABLE = """
+CREATE TABLE {name} (
     id           INTEGER PRIMARY KEY,
     title        TEXT NOT NULL,
     author       TEXT,
     status       TEXT NOT NULL DEFAULT 'pending'
                  CHECK (status IN ('pending', 'reading', 'read', 'abandoned')),
     pages        INTEGER,
-    current_page INTEGER,
+    category     TEXT,
     genre        TEXT,
     country      TEXT,
     pub_year     INTEGER,
-    rating       INTEGER,
-    started_on   TEXT,
-    finished_on  TEXT,
+    rating       REAL,
+    origin       TEXT,
     isbn         TEXT,
     cover_url    TEXT,
     ol_key       TEXT,
+    quote        TEXT,
     notes        TEXT,
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
+"""
+
+READINGS_TABLE = """
+CREATE TABLE readings (
+    id          INTEGER PRIMARY KEY,
+    book_id     INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    started_on  TEXT,
+    finished_on TEXT,
+    place       TEXT,
+    format      TEXT
+);
+CREATE INDEX readings_book ON readings(book_id);
+"""
+
+WIDGETS_TABLE = """
 CREATE TABLE widgets (
     id        INTEGER PRIMARY KEY,
     dimension TEXT NOT NULL,
     metric    TEXT NOT NULL,
     position  INTEGER NOT NULL
 );
+"""
+
+# Version 1 kept one set of dates on the book, plus a current page.
+MIGRATE_1_TO_2 = (
+    "BEGIN;"
+    + READINGS_TABLE
+    + """
+    INSERT INTO readings (book_id, started_on, finished_on)
+        SELECT id, started_on, finished_on FROM books
+        WHERE started_on IS NOT NULL OR finished_on IS NOT NULL;
+    """
+    + BOOKS_TABLE.format(name="books_new")
+    + """
+    INSERT INTO books_new (id, title, author, status, pages, genre, country,
+                           pub_year, rating, isbn, cover_url, ol_key, notes, created_at)
+        SELECT id, title, author, status, pages, genre, country,
+               pub_year, rating, isbn, cover_url, ol_key, notes, created_at
+        FROM books;
+    DROP TABLE books;
+    ALTER TABLE books_new RENAME TO books;
+    PRAGMA user_version = 2;
+    COMMIT;
+    """
+)
+
+MIGRATE_2_TO_3 = """
+BEGIN;
+ALTER TABLE books ADD COLUMN origin_detail TEXT;
+UPDATE readings SET format = 'Paper' WHERE format IN ('Paperback', 'Hardcover');
+PRAGMA user_version = 3;
+COMMIT;
 """
 
 DEFAULT_WIDGETS = (
@@ -66,6 +121,9 @@ class NotFound(LookupError):
 # kind: "category" draws ranked bars, "ordered" draws columns along an axis.
 # step: for ordered dimensions, the spacing used to show empty periods as
 #       zeros ("month" for YYYY-MM keys, otherwise an integer).
+#
+# Dimensions are computed over SLICE, so they can use book columns and the
+# reading columns (started_on, finished_on, place, format).
 
 Dimension = namedtuple("Dimension", "label sql kind step format")
 Metric = namedtuple("Metric", "label sql requires additive")
@@ -86,15 +144,24 @@ def _length_label(key):
     return "{}–{} pages".format(key, key + 199)
 
 
-def _status_label(key):
+def _capitalized(key):
     return key.capitalize()
 
 
+def _rating_label(key):
+    return "5 ★" if key >= 5 else "{0}–{0}.9 ★".format(key)
+
+
 DIMENSIONS = {
+    "category": Dimension("Fiction or non-fiction", "category", "category", None, str),
     "genre": Dimension("Genre", "genre", "category", None, str),
     "author": Dimension("Author", "author", "category", None, str),
     "country": Dimension("Author's country", "country", "category", None, str),
-    "status": Dimension("Status", "status", "category", None, _status_label),
+    "status": Dimension("Status", "status", "category", None, _capitalized),
+    "origin": Dimension("Gift or recommendation", "origin", "category", None, _capitalized),
+    "origin_detail": Dimension("Who or where it came from", "origin_detail", "category", None, str),
+    "place": Dimension("Place read", "place", "category", None, str),
+    "format": Dimension("Format", "format", "category", None, str),
     "pub_year": Dimension("Publication year", "pub_year", "ordered", 1, str),
     "pub_decade": Dimension(
         "Publication decade", "(pub_year / 10) * 10", "ordered", 10,
@@ -112,15 +179,35 @@ DIMENSIONS = {
         "Book length", "MIN((pages / 200) * 200, 800)", "ordered", 200,
         _length_label,
     ),
-    "rating": Dimension("Rating", "rating", "ordered", 1, lambda key: "{} ★".format(key)),
+    "rating": Dimension("Rating", "CAST(rating AS INTEGER)", "ordered", 1, _rating_label),
 }
 
+# Metrics are computed per book within each group: "pages" counts a book once
+# per finished reading, while averages count each book once however often it
+# was read.
 METRICS = {
     "books": Metric("Books", "COUNT(*)", None, True),
-    "pages": Metric("Pages", "SUM(pages)", "pages", True),
+    "reads": Metric("Times read", "SUM(reads)", None, True),
+    "pages": Metric("Pages", "SUM(pages * MAX(reads, 1))", "pages", True),
     "avg_pages": Metric("Average length", "ROUND(AVG(pages))", "pages", False),
     "avg_rating": Metric("Average rating", "ROUND(AVG(rating), 1)", "rating", False),
 }
+
+# One row per finished reading, or one row for a book with none finished yet.
+SLICE = """
+WITH slice AS (
+    SELECT b.*, r.started_on, r.finished_on, r.place, r.format
+    FROM books b JOIN readings r ON r.book_id = b.id
+    WHERE r.finished_on IS NOT NULL
+    UNION ALL
+    SELECT b.*, NULL, NULL, NULL, NULL
+    FROM books b
+    WHERE NOT EXISTS (
+        SELECT 1 FROM readings r
+        WHERE r.book_id = b.id AND r.finished_on IS NOT NULL
+    )
+)
+"""
 
 
 # --- Connection -----------------------------------------------------------
@@ -128,20 +215,58 @@ METRICS = {
 def connect(path):
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
-def init_db(conn):
-    """Create the schema once, so deleted default widgets stay deleted."""
-    if conn.execute("PRAGMA user_version").fetchone()[0] != 0:
-        return
-    conn.executescript(SCHEMA)
+def schema_version(conn):
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _create_schema(conn):
+    """Create everything once, so deleted default widgets stay deleted."""
+    conn.executescript(
+        "BEGIN;"
+        + BOOKS_TABLE.format(name="books")
+        + READINGS_TABLE
+        + WIDGETS_TABLE
+        + "COMMIT;"
+    )
     conn.executemany(
         "INSERT INTO widgets (dimension, metric, position) VALUES (?, ?, ?)",
         [(d, m, i) for i, (d, m) in enumerate(DEFAULT_WIDGETS)],
     )
-    conn.execute("PRAGMA user_version = 1")
+    conn.execute("PRAGMA user_version = 2")
     conn.commit()
+
+
+def init_db(conn):
+    version = schema_version(conn)
+    if version == 0:
+        _create_schema(conn)
+        version = 2
+    if version == 1:
+        # With foreign keys on, dropping the old books table would delete the
+        # readings just copied. This pragma has no effect inside a transaction.
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            conn.executescript(MIGRATE_1_TO_2)
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+        version = 2
+    if version == 2:
+        conn.executescript(MIGRATE_2_TO_3)
+
+
+def backup_if_upgrading(path):
+    """Copy an existing database aside before its schema changes."""
+    conn = connect(path)
+    version = schema_version(conn)
+    conn.close()
+    if 0 < version < SCHEMA_VERSION:
+        backup = path.with_name("{}.v{}.bak".format(path.name, version))
+        if not backup.exists():
+            shutil.copy2(str(path), str(backup))
 
 
 # --- Validation -----------------------------------------------------------
@@ -170,6 +295,25 @@ def _integer(data, field, low, high):
     return number
 
 
+def _rating(data):
+    value = data.get("rating")
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        value = value.strip().replace(",", ".")
+    if isinstance(value, bool):
+        raise ValidationError("The rating must be a number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValidationError("The rating must be a number")
+    if not 1 <= number <= 5:
+        raise ValidationError("The rating must be between 1 and 5")
+    if abs(round(number, 1) - number) > 1e-9:
+        raise ValidationError("The rating can have at most one decimal, like 4.2")
+    return round(number, 1)
+
+
 def _date(data, field):
     value = _text(data, field)
     if value is None:
@@ -178,6 +322,35 @@ def _date(data, field):
         return date.fromisoformat(value).isoformat()
     except ValueError:
         raise ValidationError("{} must be a date like 2026-01-31".format(field))
+
+
+def _choice(data, field, options, label):
+    value = _text(data, field)
+    if value is not None and value not in options:
+        raise ValidationError("Unknown {}: {}".format(label, value))
+    return value
+
+
+def clean_readings(items):
+    if items is None:
+        return []
+    if not isinstance(items, list) or len(items) > MAX_READINGS:
+        raise ValidationError("Readings must be a list of at most {}".format(MAX_READINGS))
+    readings = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValidationError("Expected a reading object")
+        reading = {
+            "started_on": _date(item, "started_on"),
+            "finished_on": _date(item, "finished_on"),
+            "place": _text(item, "place"),
+            "format": _choice(item, "format", FORMATS, "format"),
+        }
+        if reading["started_on"] and reading["finished_on"] and reading["finished_on"] < reading["started_on"]:
+            raise ValidationError("A finish date is before its start date")
+        if any(reading.values()):
+            readings.append(reading)
+    return readings
 
 
 def clean_book(data):
@@ -194,27 +367,39 @@ def clean_book(data):
         "title": title,
         "status": status,
         "pages": _integer(data, "pages", 1, 100000),
-        "current_page": _integer(data, "current_page", 0, 100000),
         "pub_year": _integer(data, "pub_year", 0, date.today().year + 1),
-        "rating": _integer(data, "rating", 1, 5),
-        "started_on": _date(data, "started_on"),
-        "finished_on": _date(data, "finished_on"),
+        "rating": _rating(data),
+        "category": _choice(data, "category", CATEGORIES, "category"),
+        "origin": _choice(data, "origin", ORIGINS, "origin"),
     }
-    for field in ("author", "genre", "country", "isbn", "cover_url", "ol_key", "notes"):
+    for field in ("author", "genre", "country", "origin_detail", "isbn", "cover_url", "ol_key", "quote", "notes"):
         book[field] = _text(data, field)
-
-    if book["started_on"] and book["finished_on"] and book["finished_on"] < book["started_on"]:
-        raise ValidationError("The finish date is before the start date")
-    if book["pages"] and book["current_page"] and book["current_page"] > book["pages"]:
-        raise ValidationError("The current page is past the end of the book")
     return book
 
 
 # --- Books ----------------------------------------------------------------
 
+def _attach_readings(conn, books):
+    by_book = {book["id"]: book for book in books}
+    for book in books:
+        book["readings"] = []
+    # Unfinished readings have no finish date, and belong after finished ones.
+    rows = conn.execute(
+        "SELECT id, book_id, started_on, finished_on, place, format FROM readings"
+        " ORDER BY COALESCE(finished_on, started_on, '9999'), id"
+    )
+    for row in rows:
+        book = by_book.get(row["book_id"])
+        if book is not None:
+            reading = dict(row)
+            del reading["book_id"]
+            book["readings"].append(reading)
+    return books
+
+
 def list_books(conn):
     rows = conn.execute("SELECT * FROM books ORDER BY created_at DESC, id DESC")
-    return [dict(row) for row in rows]
+    return _attach_readings(conn, [dict(row) for row in rows])
 
 
 def known_country(conn, author):
@@ -230,31 +415,44 @@ def get_book(conn, book_id):
     row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
     if row is None:
         raise NotFound("Book not found")
-    return dict(row)
+    return _attach_readings(conn, [dict(row)])[0]
+
+
+def _save_readings(conn, book_id, readings):
+    conn.execute("DELETE FROM readings WHERE book_id = ?", (book_id,))
+    conn.executemany(
+        "INSERT INTO readings (book_id, started_on, finished_on, place, format)"
+        " VALUES (?, ?, ?, ?, ?)",
+        [(book_id, r["started_on"], r["finished_on"], r["place"], r["format"]) for r in readings],
+    )
 
 
 def create_book(conn, data):
     book = clean_book(data)
+    readings = clean_readings(data.get("readings"))
     columns = ", ".join(BOOK_COLUMNS)
     marks = ", ".join("?" for _ in BOOK_COLUMNS)
     cursor = conn.execute(
         "INSERT INTO books ({}) VALUES ({})".format(columns, marks),
         [book[c] for c in BOOK_COLUMNS],
     )
+    _save_readings(conn, cursor.lastrowid, readings)
     conn.commit()
     return get_book(conn, cursor.lastrowid)
 
 
 def update_book(conn, book_id, data):
     book = clean_book(data)
+    readings = clean_readings(data.get("readings"))
     assignments = ", ".join("{} = ?".format(c) for c in BOOK_COLUMNS)
     cursor = conn.execute(
         "UPDATE books SET {} WHERE id = ?".format(assignments),
         [book[c] for c in BOOK_COLUMNS] + [book_id],
     )
-    conn.commit()
     if cursor.rowcount == 0:
         raise NotFound("Book not found")
+    _save_readings(conn, book_id, readings)
+    conn.commit()
     return get_book(conn, book_id)
 
 
@@ -335,6 +533,9 @@ def _filter_clause(filters):
     if filters.get("year"):
         clauses.append("substr(finished_on, 1, 4) = ?")
         params.append(filters["year"])
+    if filters.get("category"):
+        clauses.append("category = ?")
+        params.append(filters["category"])
     if filters.get("genre"):
         clauses.append("genre = ?")
         params.append(filters["genre"])
@@ -368,17 +569,28 @@ def stats(conn, dimension, metric, filters):
     dim, met = DIMENSIONS[dimension], METRICS[metric]
 
     where, params = _filter_clause(filters)
-    total = conn.execute("SELECT COUNT(*) FROM books WHERE " + where, params).fetchone()[0]
+    total = conn.execute(
+        SLICE + "SELECT COUNT(DISTINCT id) FROM slice WHERE " + where, params
+    ).fetchone()[0]
 
     # Both names below come from the fixed tables above, never from the request.
     where += " AND ({}) IS NOT NULL".format(dim.sql)
     if met.requires:
         where += " AND {} IS NOT NULL".format(met.requires)
-    query = "SELECT {d} AS key, {m} AS value, COUNT(*) AS n FROM books WHERE {w} GROUP BY key"
-    found = conn.execute(query.format(d=dim.sql, m=met.sql, w=where), params).fetchall()
+    counted = conn.execute(
+        SLICE + "SELECT COUNT(DISTINCT id) FROM slice WHERE " + where, params
+    ).fetchone()[0]
 
+    query = SLICE + """
+        SELECT key, {m} AS value FROM (
+            SELECT {d} AS key, id, MAX(pages) AS pages, MAX(rating) AS rating,
+                   COUNT(finished_on) AS reads
+            FROM slice WHERE {w} GROUP BY key, id
+        )
+        GROUP BY key
+    """
+    found = conn.execute(query.format(d=dim.sql, m=met.sql, w=where), params).fetchall()
     values = {row["key"]: row["value"] for row in found}
-    counted = sum(row["n"] for row in found)
 
     if dim.kind == "ordered" and values:
         keys = _all_keys(dim.step, list(values))
@@ -403,9 +615,16 @@ def stats(conn, dimension, metric, filters):
 def summary(conn, filters):
     where, params = _filter_clause(filters)
     row = conn.execute(
-        "SELECT COUNT(*) AS books, COALESCE(SUM(pages), 0) AS pages,"
-        " ROUND(AVG(pages)) AS avg_pages, ROUND(AVG(rating), 1) AS avg_rating"
-        " FROM books WHERE " + where,
+        SLICE + """
+        SELECT COUNT(*) AS books, COALESCE(SUM(reads), 0) AS reads,
+               COALESCE(SUM(pages * MAX(reads, 1)), 0) AS pages,
+               ROUND(AVG(pages)) AS avg_pages, ROUND(AVG(rating), 1) AS avg_rating
+        FROM (
+            SELECT id, MAX(pages) AS pages, MAX(rating) AS rating,
+                   COUNT(finished_on) AS reads
+            FROM slice WHERE """ + where + """ GROUP BY id
+        )
+        """,
         params,
     ).fetchone()
     return dict(row)
@@ -417,12 +636,18 @@ def meta(conn):
 
     return {
         "statuses": list(STATUSES),
+        "categories": list(CATEGORIES),
+        "formats": list(FORMATS),
         "dimensions": [{"id": k, "label": d.label} for k, d in DIMENSIONS.items()],
         "metrics": [{"id": k, "label": m.label} for k, m in METRICS.items()],
         "genres": distinct("SELECT DISTINCT genre FROM books WHERE genre IS NOT NULL ORDER BY genre"),
         "countries": distinct("SELECT DISTINCT country FROM books WHERE country IS NOT NULL ORDER BY country"),
+        "places": distinct("SELECT DISTINCT place FROM readings WHERE place IS NOT NULL ORDER BY place"),
+        "origin_details": distinct(
+            "SELECT DISTINCT origin_detail FROM books WHERE origin_detail IS NOT NULL ORDER BY origin_detail"
+        ),
         "years": distinct(
-            "SELECT DISTINCT substr(finished_on, 1, 4) AS y FROM books"
+            "SELECT DISTINCT substr(finished_on, 1, 4) AS y FROM readings"
             " WHERE finished_on IS NOT NULL ORDER BY y DESC"
         ),
     }
