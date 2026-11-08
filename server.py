@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Book Tracker local server. Run with: python3 server.py [--port 8000]"""
+import argparse
+import json
+import os
+import re
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import catalog
+import store
+
+ROOT = Path(__file__).resolve().parent
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+}
+MAX_BODY = 1024 * 1024
+FILTERS = ("status", "year", "genre", "country")
+
+
+class BadRequest(ValueError):
+    pass
+
+
+def _filters(query):
+    return {name: query[name] for name in FILTERS if query.get(name)}
+
+
+def _search(conn, query):
+    text = query.get("q", "").strip()
+    if not text:
+        raise BadRequest("Type a title, author or ISBN to search")
+    return {"results": catalog.search_books(text)}
+
+
+def _country(conn, query):
+    name = query.get("author", "").strip()
+    if not name:
+        raise BadRequest("An author name is required")
+    # Wikidata rate-limits quickly, so authors already in the library skip it.
+    known = store.known_country(conn, name)
+    return {"country": known or catalog.author_country(name)}
+
+
+def _meta(conn, query):
+    return dict(store.meta(conn), common_genres=catalog.COMMON_GENRES)
+
+
+def _stats(conn, query):
+    return store.stats(conn, query.get("dimension"), query.get("metric"), _filters(query))
+
+
+def _delete_book(conn, match):
+    store.delete_book(conn, int(match.group(1)))
+    return {"ok": True}
+
+
+def _delete_widget(conn, match):
+    store.delete_widget(conn, int(match.group(1)))
+    return {"ok": True}
+
+
+def _reorder(conn, body):
+    store.reorder_widgets(conn, body.get("ids") if isinstance(body, dict) else None)
+    return {"ok": True}
+
+
+GET_ROUTES = {
+    "/api/books": lambda conn, query: store.list_books(conn),
+    "/api/widgets": lambda conn, query: store.list_widgets(conn),
+    "/api/meta": _meta,
+    "/api/stats": _stats,
+    "/api/summary": lambda conn, query: store.summary(conn, _filters(query)),
+    "/api/lookup/search": _search,
+    "/api/lookup/country": _country,
+}
+POST_ROUTES = {
+    "/api/books": store.create_book,
+    "/api/widgets": store.create_widget,
+}
+BOOK_PATH = re.compile(r"^/api/books/(\d+)$")
+WIDGET_PATH = re.compile(r"^/api/widgets/(\d+)$")
+
+
+class Handler(BaseHTTPRequestHandler):
+    db_path = None
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, status, body, content_type="application/json; charset=utf-8"):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status, value):
+        self._send(status, json.dumps(value).encode("utf-8"))
+
+    def _host_allowed(self):
+        """Refuse other sites reaching this server through a rebound DNS name."""
+        port = self.server.server_address[1]
+        return self.headers.get("Host") in ("127.0.0.1:{}".format(port), "localhost:{}".format(port))
+
+    def _body(self):
+        # Requiring JSON forces a CORS preflight, which this server never approves.
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            raise BadRequest("Expected a JSON request")
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            raise BadRequest("Request too large")
+        try:
+            return json.loads(self.rfile.read(length) or b"null")
+        except ValueError:
+            raise BadRequest("Invalid JSON")
+
+    def _dispatch(self, handler):
+        if not self._host_allowed():
+            self._json(403, {"error": "Forbidden host"})
+            return
+        conn = store.connect(self.db_path)
+        try:
+            handler(conn)
+        except (store.ValidationError, BadRequest) as error:
+            self._json(400, {"error": str(error)})
+        except store.NotFound as error:
+            self._json(404, {"error": str(error)})
+        except catalog.CatalogError:
+            self._json(502, {"error": "The online catalog could not be reached"})
+        except Exception:
+            traceback.print_exc()
+            self._json(500, {"error": "Something went wrong on the server"})
+        finally:
+            conn.close()
+
+    def _handle_get(self, conn):
+        url = urlsplit(self.path)
+        if url.path in STATIC_FILES:
+            name, content_type = STATIC_FILES[url.path]
+            self._send(200, (ROOT / "static" / name).read_bytes(), content_type)
+            return
+        route = GET_ROUTES.get(url.path)
+        if route is None:
+            raise store.NotFound("Not found")
+        query = {key: values[0] for key, values in parse_qs(url.query).items()}
+        self._json(200, route(conn, query))
+
+    def _handle_post(self, conn):
+        route = POST_ROUTES.get(urlsplit(self.path).path)
+        if route is None:
+            raise store.NotFound("Not found")
+        self._json(201, route(conn, self._body()))
+
+    def _handle_put(self, conn):
+        path = urlsplit(self.path).path
+        if path == "/api/widgets/order":
+            self._json(200, _reorder(conn, self._body()))
+            return
+        match = BOOK_PATH.match(path)
+        if match:
+            self._json(200, store.update_book(conn, int(match.group(1)), self._body()))
+            return
+        match = WIDGET_PATH.match(path)
+        if match:
+            self._json(200, store.update_widget(conn, int(match.group(1)), self._body()))
+            return
+        raise store.NotFound("Not found")
+
+    def _handle_delete(self, conn):
+        path = urlsplit(self.path).path
+        match = BOOK_PATH.match(path)
+        if match:
+            self._json(200, _delete_book(conn, match))
+            return
+        match = WIDGET_PATH.match(path)
+        if match:
+            self._json(200, _delete_widget(conn, match))
+            return
+        raise store.NotFound("Not found")
+
+    def do_GET(self):
+        self._dispatch(self._handle_get)
+
+    def do_POST(self):
+        self._dispatch(self._handle_post)
+
+    def do_PUT(self):
+        self._dispatch(self._handle_put)
+
+    def do_DELETE(self):
+        self._dispatch(self._handle_delete)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Book Tracker")
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--dev", action="store_true", help="use the development database")
+    args = parser.parse_args()
+    port = args.port or (8001 if args.dev else 8000)
+
+    default_db = ROOT / "data" / ("dev.db" if args.dev else "books.db")
+    db_path = Path(os.environ.get("BOOK_TRACKER_DB", default_db))
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = store.connect(db_path)
+    store.init_db(conn)
+    conn.close()
+
+    Handler.db_path = db_path
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    label = "Book Tracker (development)" if args.dev else "Book Tracker"
+    print("{} is running at http://localhost:{}".format(label, port))
+    print("Press Ctrl+C to stop.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

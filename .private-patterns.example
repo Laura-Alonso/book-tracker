@@ -1,0 +1,9 @@
+# Copy to .private-patterns (scripts/setup.sh does this). That copy is never committed.
+#
+# One entry per line: exact text, ignoring upper/lower case and extra spaces.
+# Start a line with re: to use a regular expression.
+#
+# Your full name
+# Your street address
+# Your phone number
+# re:another\s+pattern

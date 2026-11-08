@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Stop keys and personal information from entering git.
+
+Runs from .githooks before every commit, and in CI on every push.
+
+  check_private.py              scan staged files and the commit identity
+  check_private.py --all        scan every tracked file
+  check_private.py --files A B  scan files on disk
+  check_private.py --message F  scan a commit message
+
+Findings show the file, line and kind of problem, never the value itself, so
+a secret doesn't get copied into terminal logs. Exact personal values (name,
+address, phone) live in .private-patterns, which is never committed.
+"""
+import argparse
+import fnmatch
+import re
+import subprocess
+import sys
+from collections import namedtuple
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PRIVATE_FILE = ROOT / ".private-patterns"
+ALLOW_MARKER = "private-check: allow"
+
+Rule = namedtuple("Rule", "name pattern accept")
+Finding = namedtuple("Finding", "path line rule")
+
+BLOCKED_NAMES = (
+    ".env", ".env.*", ".netrc", ".private-patterns", "settings.local.json",
+    "*.db", "*.db-journal", "*.db-wal", "*.db-shm", "*.sqlite", "*.sqlite3",
+    "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_dsa*", "id_ecdsa*",
+    "id_ed25519*", "credentials*.json",
+    "*.csv", "*.tsv", "*.xls", "*.xlsx",
+)
+ALLOWED_NAMES = (".env.example", ".private-patterns.example")
+BLOCKED_FOLDERS = ("data",)
+
+ALLOWED_EMAIL_DOMAINS = ("example.com", "example.org", "users.noreply.github.com")
+ALLOWED_EMAILS = ("noreply@anthropic.com", "noreply@github.com", "git@github.com")
+FILE_LIKE_ENDINGS = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
+PLACEHOLDER_PATH_NAMES = ("you", "yourname", "username", "user", "name", "runner")
+PLACEHOLDER_SECRETS = ("your", "changeme", "example", "placeholder", "xxx", "${", "<")
+DNI_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE"
+
+
+def _always(match):
+    return True
+
+
+def _email_is_private(match):
+    address = match.group(0).lower()
+    domain = address.rsplit("@", 1)[1]
+    return not (
+        address in ALLOWED_EMAILS
+        or domain in ALLOWED_EMAIL_DOMAINS
+        or address.endswith(FILE_LIKE_ENDINGS)
+    )
+
+
+def _path_is_private(match):
+    return match.group(1).lower() not in PLACEHOLDER_PATH_NAMES
+
+
+def _secret_is_real(match):
+    return not match.group(1).lower().startswith(PLACEHOLDER_SECRETS)
+
+
+def _bare_phone(match):
+    return len(re.sub(r"\D", "", match.group(0))) == 9
+
+
+def _valid_dni(match):
+    return DNI_LETTERS[int(match.group(1)) % 23] == match.group(2)
+
+
+def _valid_nie(match):
+    number = int(str("XYZ".index(match.group(1))) + match.group(2))
+    return DNI_LETTERS[number % 23] == match.group(3)
+
+
+def _valid_iban(match):
+    text = re.sub(r"\s", "", match.group(0))
+    moved = text[4:] + text[:4]
+    return int("".join(str(int(c, 36)) for c in moved)) % 97 == 1
+
+
+RULES = (
+    Rule("private key", re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"), _always),
+    Rule("AWS key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), _always),
+    Rule("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}|\bgithub_pat_[A-Za-z0-9_]{22,}"), _always),
+    Rule("Anthropic key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}"), _always),
+    Rule("OpenAI-style key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}"), _always),
+    Rule("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}"), _always),
+    Rule("Slack token", re.compile(r"\bxox[abeprs]-[A-Za-z0-9-]{10,}"), _always),
+    Rule("Stripe key", re.compile(r"\b[sr]k_live_[0-9a-zA-Z]{16,}"), _always),
+    Rule("JSON web token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}"), _always),
+    Rule("password in a URL", re.compile(r"\b[a-z][a-z0-9+.-]*://[^/\s:@'\"]+:[^/\s:@'\"]+@[^/\s'\"]+"), _always),
+    Rule(
+        "hard-coded secret",
+        re.compile(
+            r"(?i)[\w-]*(?:api[_-]?key|secret|passw(?:or)?d|auth[_-]?token|access[_-]?token)[\w-]*"
+            r"[\"']?\s*[:=]\s*[\"']([^\"'\s]{8,})[\"']"
+        ),
+        _secret_is_real,
+    ),
+    Rule("email address", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), _email_is_private),
+    Rule("home folder path", re.compile(r"(?<![\w.])/(?:Users|home)/([A-Za-z0-9._-]+)"), _path_is_private),
+    Rule("home folder path", re.compile(r"(?i)\b[a-z]:\\Users\\([A-Za-z0-9._-]+)"), _path_is_private),
+    Rule("phone number", re.compile(r"(?<![\w.+])\+\d{1,3}[ .-]?\(?\d{1,4}\)?(?:[ .-]?\d{2,4}){2,4}(?![\w])"), _always),
+    Rule("phone number", re.compile(r"(?<![\w.+-])[679]\d{2}[ .-]?\d{2,3}[ .-]?\d{2,3}(?![\w.-])"), _bare_phone),
+    Rule("Spanish DNI", re.compile(r"\b(\d{8})-?([A-HJ-NP-TV-Z])\b"), _valid_dni),
+    Rule("Spanish NIE", re.compile(r"\b([XYZ])-?(\d{7})-?([A-HJ-NP-TV-Z])\b"), _valid_nie),
+    Rule("IBAN", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b"), _valid_iban),
+)
+
+
+def load_private_rules(text):
+    """Turn .private-patterns text into rules: exact text, or `re:` for a regex."""
+    rules = []
+    for line in text.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        if entry.startswith("re:"):
+            pattern = re.compile(entry[3:], re.IGNORECASE)
+        else:
+            parts = [re.escape(part) for part in entry.split()]
+            pattern = re.compile(r"\s+".join(parts), re.IGNORECASE)
+        rules.append(Rule("private value from .private-patterns", pattern, _always))
+    return rules
+
+
+def blocked_path(path):
+    """Return why this file may never be committed, or None."""
+    parts = Path(path).parts
+    name = parts[-1].lower()
+    if any(fnmatch.fnmatchcase(name, allowed) for allowed in ALLOWED_NAMES):
+        return None
+    if any(fnmatch.fnmatchcase(name, blocked) for blocked in BLOCKED_NAMES):
+        return "file type that may hold secrets or personal data"
+    if parts[0] in BLOCKED_FOLDERS:
+        return "the local data folder"
+    return None
+
+
+def scan_text(path, text, rules):
+    findings = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if ALLOW_MARKER in line:
+            continue
+        for rule in rules:
+            if any(rule.accept(match) for match in rule.pattern.finditer(line)):
+                findings.append(Finding(path, number, rule.name))
+    return findings
+
+
+def scan_blob(path, content, rules):
+    if b"\0" in content[:8000]:
+        return []
+    return scan_text(path, content.decode("utf-8", "replace"), rules)
+
+
+def _git(*args):
+    return subprocess.run(
+        ("git",) + args, cwd=str(ROOT), stdout=subprocess.PIPE, check=True
+    ).stdout
+
+
+def _names(output):
+    return [name for name in output.decode("utf-8", "replace").split("\0") if name]
+
+
+def _scan_index(paths, rules):
+    findings = []
+    for path in paths:
+        reason = blocked_path(path)
+        if reason:
+            findings.append(Finding(path, 0, reason))
+            continue
+        findings += scan_blob(path, _git("show", ":" + path), rules)
+    return findings
+
+
+def scan_staged(rules):
+    paths = _names(_git("diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z"))
+    findings = _scan_index(paths, rules)
+    for variable, label in (("GIT_AUTHOR_IDENT", "commit author"), ("GIT_COMMITTER_IDENT", "committer")):
+        ident = _git("var", variable).decode("utf-8", "replace").strip().rsplit(" ", 2)[0]
+        findings += scan_text("(" + label + ")", ident, rules)
+    return findings
+
+
+def scan_files(paths, rules):
+    findings = []
+    for path in paths:
+        reason = blocked_path(path)
+        if reason:
+            findings.append(Finding(path, 0, reason))
+        else:
+            findings += scan_blob(path, Path(path).read_bytes(), rules)
+    return findings
+
+
+def scan_message(path, rules):
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    kept = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+    return scan_text("(commit message)", kept, rules)
+
+
+def report(findings):
+    print("\nBLOCKED: possible private information found. Nothing was committed.\n", file=sys.stderr)
+    for finding in findings:
+        where = finding.path if finding.line == 0 else "{}:{}".format(finding.path, finding.line)
+        print("  {}  {}".format(where, finding.rule), file=sys.stderr)
+    print(
+        "\nRemove it and try again. If a line is a false alarm, add a comment"
+        "\ncontaining '{}' to that line.\n".format(ALLOW_MARKER),
+        file=sys.stderr,
+    )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Block keys and personal information.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--all", action="store_true", help="scan every tracked file")
+    mode.add_argument("--files", nargs="+", help="scan these files on disk")
+    mode.add_argument("--message", help="scan a commit message file")
+    args = parser.parse_args(argv)
+
+    rules = list(RULES)
+    if PRIVATE_FILE.exists():
+        try:
+            rules += load_private_rules(PRIVATE_FILE.read_text(encoding="utf-8"))
+        except re.error:
+            # Stopping is safer than scanning without the user's own values.
+            print("BLOCKED: .private-patterns has an invalid regular expression.", file=sys.stderr)
+            return 2
+    elif not args.all:
+        print("Warning: .private-patterns is missing. Run scripts/setup.sh to create it.", file=sys.stderr)
+
+    if args.all:
+        findings = _scan_index(_names(_git("ls-files", "-z")), rules)
+    elif args.files:
+        findings = scan_files(args.files, rules)
+    elif args.message:
+        findings = scan_message(args.message, rules)
+    else:
+        findings = scan_staged(rules)
+
+    if findings:
+        report(findings)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

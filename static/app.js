@@ -1,0 +1,701 @@
+"use strict";
+
+const state = {
+  books: [],
+  meta: null,
+  widgets: [],
+  stats: new Map(),
+  summary: null,
+  filters: { status: "read", year: "", genre: "", country: "" },
+  libStatus: "all",
+  libQuery: "",
+  libSort: "added",
+  tableOpen: new Set(),
+  editOpen: new Set(),
+  editingBook: null,
+};
+
+const TOP_BARS = 10;
+const FULL_WIDTH_FROM = 30;
+const KEYBOARD_MARK_LIMIT = 40;
+
+const $ = (selector) => document.querySelector(selector);
+
+// All text goes through textContent, so titles from the catalog can't inject markup.
+function h(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key in node) node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  node.append(...children.filter((child) => child !== null && child !== undefined));
+  return node;
+}
+
+function s(tag, attrs = {}, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+}
+
+async function api(path, method = "GET", body) {
+  const options = { method };
+  if (body !== undefined) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Request failed");
+  return data;
+}
+
+let toastTimer;
+function toast(message) {
+  const box = $("#toast");
+  box.textContent = message;
+  box.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { box.hidden = true; }, 5000);
+}
+
+const today = () => {
+  const now = new Date();
+  now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+  return now.toISOString().slice(0, 10);
+};
+const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+const num = (value) => Number(value).toLocaleString("en-US");
+
+function formatValue(value, metric) {
+  if (value === null || value === undefined) return "–";
+  if (metric === "avg_rating") return Number(value).toFixed(1);
+  return num(value);
+}
+
+function metricUnit(value, metric) {
+  if (metric === "books") return value === 1 ? "book" : "books";
+  if (metric === "pages" || metric === "avg_pages") return value === 1 ? "page" : "pages";
+  return "★";
+}
+
+// --- Navigation ------------------------------------------------------------
+
+function currentView() {
+  return location.hash === "#dashboard" ? "dashboard" : "library";
+}
+
+function showView() {
+  const view = currentView();
+  for (const name of ["library", "dashboard"]) $("#" + name).hidden = name !== view;
+  document.querySelectorAll("nav a").forEach((link) => {
+    link.classList.toggle("active", link.dataset.view === view);
+  });
+  if (view === "dashboard") loadDashboard();
+  else renderLibrary();
+}
+
+async function refresh() {
+  [state.books, state.meta] = await Promise.all([api("/api/books"), api("/api/meta")]);
+  fillDatalists();
+  fillFilterOptions();
+  showView();
+}
+
+function fillDatalists() {
+  const genres = [...new Set([...state.meta.common_genres, ...state.meta.genres])].sort();
+  $("#genre-options").replaceChildren(...genres.map((value) => h("option", { value })));
+  $("#country-options").replaceChildren(...state.meta.countries.map((value) => h("option", { value })));
+}
+
+// --- Library ---------------------------------------------------------------
+
+const SORTERS = {
+  added: () => 0,
+  finished: (a, b) => (b.finished_on || "").localeCompare(a.finished_on || ""),
+  title: (a, b) => a.title.localeCompare(b.title),
+  author: (a, b) => (a.author || "").localeCompare(b.author || ""),
+};
+
+function renderLibrary() {
+  renderStatusTabs();
+
+  const query = state.libQuery.trim().toLowerCase();
+  const visible = state.books
+    .filter((book) => state.libStatus === "all" || book.status === state.libStatus)
+    .filter((book) => !query || `${book.title} ${book.author || ""}`.toLowerCase().includes(query))
+    .sort(SORTERS[state.libSort]);
+
+  const pages = visible.reduce((sum, book) => sum + (book.pages || 0), 0);
+  const noun = visible.length === 1 ? "book" : "books";
+  $("#lib-summary").textContent = visible.length ? `${num(visible.length)} ${noun} · ${num(pages)} pages` : "";
+  $("#book-list").replaceChildren(...visible.map(bookRow));
+
+  const empty = $("#lib-empty");
+  empty.hidden = visible.length > 0;
+  empty.textContent = state.books.length ? "No books match this view." : "Your library is empty. Add your first book to get started.";
+}
+
+function renderStatusTabs() {
+  const counts = { all: state.books.length };
+  for (const status of state.meta.statuses) {
+    counts[status] = state.books.filter((book) => book.status === status).length;
+  }
+  const tabs = ["all", ...state.meta.statuses].map((status) => h("button", {
+    text: `${capitalize(status)} ${counts[status]}`,
+    "aria-pressed": String(state.libStatus === status),
+    onclick: () => { state.libStatus = status; renderLibrary(); },
+  }));
+  $("#status-tabs").replaceChildren(...tabs);
+}
+
+function coverImage(url) {
+  if (!url) return h("div", { class: "cover" });
+  const image = h("img", { class: "cover", src: url, alt: "", loading: "lazy" });
+  image.addEventListener("error", () => image.replaceWith(h("div", { class: "cover" })));
+  return image;
+}
+
+function bookRow(book) {
+  const details = [
+    book.author, book.pub_year, book.pages ? `${num(book.pages)} pages` : null,
+    book.genre, book.country,
+  ].filter(Boolean).join(" · ");
+
+  const statusSelect = h("select", {
+    "aria-label": `Status of ${book.title}`,
+    onchange: (event) => changeStatus(book, event.target.value),
+  }, ...state.meta.statuses.map((status) => h("option", { value: status, text: capitalize(status), selected: status === book.status })));
+
+  return h("li", { class: "book" },
+    coverImage(book.cover_url),
+    h("div", {},
+      h("button", { class: "book-title", text: book.title, onclick: () => openBookDialog(book) }),
+      h("div", { class: "book-meta", text: details }),
+      progressBar(book)),
+    h("span", { class: "rating", text: book.rating ? `${book.rating} ★` : "" }),
+    statusSelect);
+}
+
+function progressBar(book) {
+  if (book.status !== "reading" || !book.pages || book.current_page === null) return null;
+  const percent = Math.min(100, Math.round((book.current_page / book.pages) * 100));
+  return h("div", { class: "progress" },
+    h("div", { class: "progress-track" }, h("div", { class: "progress-fill", style: `width:${percent}%` })),
+    h("span", { text: `${num(book.current_page)} of ${num(book.pages)} (${percent}%)` }));
+}
+
+async function changeStatus(book, status) {
+  const updated = { ...book, status };
+  if (status === "read" && !book.finished_on) updated.finished_on = today();
+  if (status === "reading" && !book.started_on) updated.started_on = today();
+  try {
+    await api(`/api/books/${book.id}`, "PUT", updated);
+  } catch (error) {
+    toast(error.message);
+  }
+  await refresh();
+}
+
+// --- Book dialog -----------------------------------------------------------
+
+const form = $("#book-form");
+let lookupToken = 0;
+let picked = null;
+
+function setField(name, value) {
+  form.elements[name].value = value === null || value === undefined ? "" : value;
+}
+
+function openBookDialog(book) {
+  state.editingBook = book;
+  lookupToken++;
+  form.reset();
+  $("#form-error").hidden = true;
+  $("#lookup-results").replaceChildren();
+  $("#lookup-status").textContent = "";
+  $("#lookup-q").value = "";
+  $("#dialog-title").textContent = book ? "Edit book" : "Add book";
+  $("#lookup-form").hidden = Boolean(book);
+  $("#delete-book").hidden = !book;
+  picked = null;
+  if (book) {
+    for (const field of form.elements) {
+      if (field.name) setField(field.name, book[field.name]);
+    }
+  }
+  $("#book-dialog").showModal();
+  (book ? form.elements.title : $("#lookup-q")).focus();
+}
+
+async function runLookup(event) {
+  event.preventDefault();
+  const query = $("#lookup-q").value.trim();
+  if (!query) return;
+  const token = ++lookupToken;
+  const status = $("#lookup-status");
+  status.textContent = "Searching…";
+  $("#lookup-results").replaceChildren();
+  try {
+    const { results } = await api(`/api/lookup/search?q=${encodeURIComponent(query)}`);
+    if (token !== lookupToken) return;
+    status.textContent = results.length ? "" : "Nothing found. You can fill in the details below.";
+    $("#lookup-results").replaceChildren(...results.map(resultRow));
+  } catch (error) {
+    if (token !== lookupToken) return;
+    status.textContent = `${error.message}. You can fill in the details below.`;
+  }
+}
+
+function resultRow(result) {
+  const details = [result.author, result.pub_year, result.pages ? `${num(result.pages)} pages` : null, result.genre]
+    .filter(Boolean).join(" · ");
+  return h("li", {},
+    h("button", { type: "button", class: "result", onclick: () => pickResult(result) },
+      coverImage(result.cover_url),
+      h("span", {},
+        h("div", { class: "result-title", text: result.title }),
+        h("div", { class: "result-meta", text: details }))));
+}
+
+async function pickResult(result) {
+  picked = result;
+  for (const field of ["title", "author", "pages", "genre", "pub_year"]) setField(field, result[field]);
+  setField("country", "");
+  $("#lookup-results").replaceChildren();
+  form.elements.title.focus();
+
+  const status = $("#lookup-status");
+  if (!result.author) { status.textContent = ""; return; }
+  const token = ++lookupToken;
+  status.textContent = `Looking up where ${result.author} is from…`;
+  let message = `Couldn't find ${result.author}'s country. You can add it yourself.`;
+  try {
+    const { country } = await api(`/api/lookup/country?author=${encodeURIComponent(result.author)}`);
+    if (token !== lookupToken) return;
+    if (country) {
+      if (!form.elements.country.value) setField("country", country);
+      message = "";
+    }
+  } catch (error) {
+    if (token !== lookupToken) return;
+  }
+  status.textContent = message;
+}
+
+function bookFromForm() {
+  const base = state.editingBook || picked || {};
+  const book = { cover_url: base.cover_url, ol_key: base.ol_key, isbn: base.isbn };
+  for (const field of form.elements) {
+    if (field.name) book[field.name] = field.value === "" ? null : field.value;
+  }
+  return book;
+}
+
+async function saveBook(event) {
+  event.preventDefault();
+  const error = $("#form-error");
+  error.hidden = true;
+  try {
+    const book = bookFromForm();
+    if (state.editingBook) await api(`/api/books/${state.editingBook.id}`, "PUT", book);
+    else await api("/api/books", "POST", book);
+    $("#book-dialog").close();
+    await refresh();
+  } catch (problem) {
+    error.textContent = problem.message;
+    error.hidden = false;
+  }
+}
+
+async function deleteBook() {
+  const book = state.editingBook;
+  if (!book || !confirm(`Delete "${book.title}"? This can't be undone.`)) return;
+  try {
+    await api(`/api/books/${book.id}`, "DELETE");
+    $("#book-dialog").close();
+    await refresh();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function prefillDates() {
+  const status = form.elements.status.value;
+  if (status === "read" && !form.elements.finished_on.value) setField("finished_on", today());
+  if (status === "reading" && !form.elements.started_on.value) setField("started_on", today());
+}
+
+// --- Dashboard filters -----------------------------------------------------
+
+const ALL_VALUE = "";
+
+function fillSelect(id, key, options, allLabel) {
+  const select = $(id);
+  // A book edit can remove the last book with the selected genre or country.
+  if (!options.some((option) => option.value === state.filters[key])) state.filters[key] = ALL_VALUE;
+  select.replaceChildren(
+    h("option", { value: ALL_VALUE, text: allLabel }),
+    ...options.map((option) => h("option", { value: option.value, text: option.label })));
+  select.value = state.filters[key];
+}
+
+function fillFilterOptions() {
+  const asOptions = (values) => values.map((value) => ({ value, label: value }));
+  const statuses = state.meta.statuses.map((value) => ({ value, label: capitalize(value) }));
+  fillSelect("#f-year", "year", asOptions(state.meta.years), "Any year");
+  fillSelect("#f-status", "status", statuses, "All statuses");
+  fillSelect("#f-genre", "genre", asOptions(state.meta.genres), "All genres");
+  fillSelect("#f-country", "country", asOptions(state.meta.countries), "All countries");
+}
+
+function filterQuery() {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(state.filters)) {
+    if (value) params.set(key, value);
+  }
+  return params;
+}
+
+// --- Dashboard loading -----------------------------------------------------
+
+let loadSequence = 0;
+
+async function loadDashboard() {
+  const sequence = ++loadSequence;
+  const grid = $("#widgets");
+  grid.classList.add("loading");
+  try {
+    const widgets = await api("/api/widgets");
+    const filters = filterQuery();
+    const [summary, ...results] = await Promise.all([
+      api(`/api/summary?${filters}`),
+      ...widgets.map((widget) => {
+        const params = new URLSearchParams(filters);
+        params.set("dimension", widget.dimension);
+        params.set("metric", widget.metric);
+        return api(`/api/stats?${params}`);
+      }),
+    ]);
+    if (sequence !== loadSequence) return;
+    state.widgets = widgets;
+    state.summary = summary;
+    state.stats = new Map(widgets.map((widget, index) => [widget.id, results[index]]));
+    drawDashboard();
+  } catch (error) {
+    if (sequence === loadSequence) toast(error.message);
+  } finally {
+    if (sequence === loadSequence) grid.classList.remove("loading");
+  }
+}
+
+function drawDashboard() {
+  const { summary } = state;
+  $("#kpis").replaceChildren(
+    kpi("Books", formatValue(summary.books, "books")),
+    kpi("Pages", formatValue(summary.pages, "pages")),
+    kpi("Average length", summary.avg_pages === null ? "–" : `${num(summary.avg_pages)} pages`),
+    kpi("Average rating", summary.avg_rating === null ? "–" : `${summary.avg_rating.toFixed(1)} ★`));
+
+  const grid = $("#widgets");
+  if (!state.widgets.length) {
+    grid.replaceChildren(h("div", { class: "empty card full", text: "No charts yet. Use “Add chart” to build your dashboard." }));
+    return;
+  }
+  grid.replaceChildren(...state.widgets.map(widgetCard));
+  // Column charts need the card's real width, known only once it is in the page.
+  state.widgets.forEach((widget) => drawWidgetBody(widget));
+}
+
+function kpi(label, value) {
+  return h("div", { class: "kpi" },
+    h("div", { class: "kpi-label", text: label }),
+    h("div", { class: "kpi-value", text: value }));
+}
+
+const labelOf = (list, id) => list.find((item) => item.id === id).label;
+
+function widgetTitle(widget) {
+  const metric = labelOf(state.meta.metrics, widget.metric);
+  const dimension = labelOf(state.meta.dimensions, widget.dimension);
+  return `${metric} by ${dimension.charAt(0).toLowerCase()}${dimension.slice(1)}`;
+}
+
+function widgetCard(widget) {
+  const data = state.stats.get(widget.id);
+  const index = state.widgets.indexOf(widget);
+  const isFull = data.kind === "ordered" && data.rows.length > FULL_WIDTH_FROM;
+  const showingTable = state.tableOpen.has(widget.id);
+  const title = widgetTitle(widget);
+
+  const toggle = (set) => {
+    if (set.has(widget.id)) set.delete(widget.id);
+    else set.add(widget.id);
+    drawDashboard();
+  };
+
+  return h("article", { class: `card${isFull ? " full" : ""}`, id: `widget-${widget.id}` },
+    h("div", { class: "card-head" },
+      h("h3", { text: title }),
+      h("button", { class: "ghost", text: showingTable ? "Chart" : "Table", onclick: () => toggle(state.tableOpen) }),
+      h("button", { class: "ghost", text: "Edit", onclick: () => toggle(state.editOpen) }),
+      h("button", { class: "ghost", text: "←", disabled: index === 0, "aria-label": `Move ${title} earlier`, onclick: () => moveWidget(index, -1) }),
+      h("button", { class: "ghost", text: "→", disabled: index === state.widgets.length - 1, "aria-label": `Move ${title} later`, onclick: () => moveWidget(index, 1) }),
+      h("button", { class: "ghost", text: "✕", "aria-label": `Remove ${title}`, onclick: () => removeWidget(widget) })),
+    state.editOpen.has(widget.id) ? widgetEditor(widget) : null,
+    h("div", { class: "card-body" }),
+    cardNote(data));
+}
+
+function cardNote(data) {
+  const notes = [];
+  if (data.kind === "category" && data.rows.length > TOP_BARS) {
+    notes.push(`Top ${TOP_BARS} of ${data.rows.length}. The table shows all.`);
+  }
+  if (data.excluded > 0) {
+    const verb = data.excluded === 1 ? "book isn't" : "books aren't";
+    notes.push(`${num(data.excluded)} ${verb} shown because of missing data.`);
+  }
+  return notes.length ? h("p", { class: "card-note", text: notes.join(" ") }) : null;
+}
+
+function widgetEditor(widget) {
+  const select = (label, field, options) => h("label", {}, label,
+    h("select", { onchange: (event) => updateWidget(widget, field, event.target.value) },
+      ...options.map((option) => h("option", { value: option.id, text: option.label, selected: option.id === widget[field] }))));
+  return h("div", { class: "card-edit" },
+    select("Measure", "metric", state.meta.metrics),
+    select("Group by", "dimension", state.meta.dimensions));
+}
+
+function drawWidgetBody(widget) {
+  const data = state.stats.get(widget.id);
+  const body = document.querySelector(`#widget-${widget.id} .card-body`);
+  if (!data.rows.length) {
+    body.replaceChildren(h("div", { class: "chart-empty", text: "No data for this selection." }));
+  } else if (state.tableOpen.has(widget.id)) {
+    body.replaceChildren(dataTable(data, widget));
+  } else if (data.kind === "category") {
+    body.replaceChildren(rankedBars(data));
+  } else {
+    body.replaceChildren(columnChart(data, body.clientWidth || 520));
+  }
+}
+
+async function saveAndReload(action) {
+  try {
+    await action();
+    await loadDashboard();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function updateWidget(widget, field, value) {
+  saveAndReload(() => api(`/api/widgets/${widget.id}`, "PUT", {
+    dimension: widget.dimension, metric: widget.metric, [field]: value,
+  }));
+}
+
+function removeWidget(widget) {
+  saveAndReload(() => api(`/api/widgets/${widget.id}`, "DELETE"));
+}
+
+function moveWidget(index, offset) {
+  const ids = state.widgets.map((widget) => widget.id);
+  [ids[index], ids[index + offset]] = [ids[index + offset], ids[index]];
+  saveAndReload(() => api("/api/widgets/order", "PUT", { ids }));
+}
+
+function addWidget() {
+  saveAndReload(async () => {
+    const created = await api("/api/widgets", "POST", { dimension: "genre", metric: "pages" });
+    state.editOpen.add(created.id);
+  });
+}
+
+// --- Charts ----------------------------------------------------------------
+
+function showTip(x, y, row, metric) {
+  const tip = $("#tip");
+  const value = row.value === null ? "No data" : `${formatValue(row.value, metric)} ${metricUnit(row.value, metric)}`;
+  tip.replaceChildren(h("strong", { text: value }), row.label);
+  tip.hidden = false;
+  const box = tip.getBoundingClientRect();
+  const left = Math.min(x + 14, window.innerWidth - box.width - 8);
+  const top = Math.max(8, y - box.height - 10);
+  tip.style.left = `${Math.max(8, left)}px`;
+  tip.style.top = `${top}px`;
+}
+
+function hideTip() {
+  $("#tip").hidden = true;
+}
+
+function attachTip(element, row, metric) {
+  element.addEventListener("pointermove", (event) => showTip(event.clientX, event.clientY, row, metric));
+  element.addEventListener("pointerleave", hideTip);
+  element.addEventListener("blur", hideTip);
+  element.addEventListener("focus", () => {
+    const box = element.getBoundingClientRect();
+    showTip(box.left + box.width / 2, box.top, row, metric);
+  });
+}
+
+function rankedBars(data) {
+  const rows = data.rows.slice(0, TOP_BARS);
+  const peak = Math.max(...rows.map((row) => row.value), 0) || 1;
+  return h("div", { class: "hbars" }, ...rows.map((row) => {
+    const share = row.value / peak;
+    const item = h("div", {
+      class: "hbar", tabIndex: 0,
+      "aria-label": `${row.label}: ${formatValue(row.value, data.metric)} ${metricUnit(row.value, data.metric)}`,
+    },
+      h("div", { class: "hbar-label", text: row.label, title: row.label }),
+      h("div", { class: "hbar-track" },
+        // Leave room beside the longest bar for its value.
+        h("div", { class: "hbar-bar", style: `width:calc((100% - 56px) * ${share})` }),
+        h("span", { class: "hbar-value", text: formatValue(row.value, data.metric) })));
+    attachTip(item, row, data.metric);
+    return item;
+  }));
+}
+
+function niceTicks(peak, wholeOnly) {
+  const target = 4;
+  const rough = peak / target;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(rough || 1)));
+  let step = [1, 2, 5, 10].map((m) => m * magnitude).find((m) => m >= rough);
+  if (wholeOnly) step = Math.max(1, Math.ceil(step));
+  const ticks = [];
+  for (let value = 0; value < peak + step; value += step) {
+    ticks.push(value);
+    if (value >= peak) break;
+  }
+  return ticks;
+}
+
+function compactTick(value, top) {
+  return top >= 10000 ? `${Math.round(value / 100) / 10}K` : num(value);
+}
+
+function columnPath(x, y, width, base) {
+  const radius = Math.min(4, width / 2, base - y);
+  return `M${x},${base}V${y + radius}Q${x},${y} ${x + radius},${y}H${x + width - radius}Q${x + width},${y} ${x + width},${y + radius}V${base}Z`;
+}
+
+function columnChart(data, width) {
+  const rows = data.rows;
+  const height = 230;
+  const margin = { top: 22, right: 22, bottom: 26, left: 46 };
+  const plotWidth = width - margin.left - margin.right;
+  const base = height - margin.bottom;
+  const plotHeight = base - margin.top;
+
+  const values = rows.map((row) => row.value || 0);
+  const peak = Math.max(...values) || 1;
+  const wholeOnly = data.metric !== "avg_rating";
+  const ticks = niceTicks(peak, wholeOnly);
+  const top = ticks[ticks.length - 1];
+  const yOf = (value) => base - (value / top) * plotHeight;
+
+  const slot = plotWidth / rows.length;
+  const barWidth = Math.max(2, Math.min(24, slot - 2));
+  const chart = s("svg", {
+    class: "column-chart", width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
+    "aria-label": "Column chart. Use the Table button for the values.",
+  });
+
+  for (const tick of ticks) {
+    const y = yOf(tick);
+    chart.append(s("line", { class: tick === 0 ? "base" : "grid", x1: margin.left, x2: width - margin.right, y1: y, y2: y }));
+    const label = s("text", { x: margin.left - 8, y: y + 4, "text-anchor": "end" });
+    label.textContent = compactTick(tick, top);
+    chart.append(label);
+  }
+
+  const longest = Math.max(...rows.map((row) => row.label.length));
+  const labelEvery = Math.max(1, Math.ceil((longest * 7 + 14) / slot));
+  const peakIndex = values.indexOf(peak);
+  const focusable = rows.length <= KEYBOARD_MARK_LIMIT;
+
+  rows.forEach((row, index) => {
+    const center = margin.left + slot * (index + 0.5);
+    const group = s("g", { class: "slot" });
+    if (row.value) {
+      const y = yOf(row.value);
+      group.append(s("path", { class: "bar", d: columnPath(center - barWidth / 2, y, barWidth, base) }));
+    }
+    if (index === peakIndex && row.value) {
+      const peakLabel = s("text", { class: "peak", x: center, y: yOf(row.value) - 6, "text-anchor": "middle" });
+      peakLabel.textContent = formatValue(row.value, data.metric);
+      group.append(peakLabel);
+    }
+    const hit = s("rect", { class: "hit", x: margin.left + slot * index, y: margin.top, width: slot, height: plotHeight + 4 });
+    if (focusable) {
+      hit.setAttribute("tabindex", "0");
+      hit.setAttribute("aria-label", `${row.label}: ${formatValue(row.value, data.metric)}`);
+    }
+    attachTip(hit, row, data.metric);
+    group.append(hit);
+    chart.append(group);
+
+    if (index % labelEvery === 0) {
+      const label = s("text", { x: center, y: height - 8, "text-anchor": "middle" });
+      label.textContent = row.label;
+      chart.append(label);
+    }
+  });
+  return chart;
+}
+
+function dataTable(data, widget) {
+  // Empty periods only exist to space the axis, so the table leaves them out.
+  const rows = data.rows.filter((row) => row.value);
+  return h("div", { class: "table-wrap" },
+    h("table", { class: "data-table" },
+      h("thead", {}, h("tr", {},
+        h("th", { text: labelOf(state.meta.dimensions, widget.dimension) }),
+        h("th", { class: "num", text: labelOf(state.meta.metrics, widget.metric) }))),
+      h("tbody", {}, ...rows.map((row) => h("tr", {},
+        h("td", { text: row.label }),
+        h("td", { class: "num", text: formatValue(row.value, data.metric) }))))));
+}
+
+// --- Wiring ----------------------------------------------------------------
+
+function wire() {
+  window.addEventListener("hashchange", showView);
+  $("#add-book").addEventListener("click", () => openBookDialog(null));
+  $("#dialog-close").addEventListener("click", () => $("#book-dialog").close());
+  $("#lookup-form").addEventListener("submit", runLookup);
+  form.addEventListener("submit", saveBook);
+  form.elements.status.addEventListener("change", prefillDates);
+  $("#delete-book").addEventListener("click", deleteBook);
+  $("#add-widget").addEventListener("click", addWidget);
+
+  $("#lib-query").addEventListener("input", (event) => { state.libQuery = event.target.value; renderLibrary(); });
+  $("#lib-sort").addEventListener("change", (event) => { state.libSort = event.target.value; renderLibrary(); });
+
+  for (const key of ["year", "status", "genre", "country"]) {
+    $(`#f-${key}`).addEventListener("change", (event) => {
+      state.filters[key] = event.target.value;
+      loadDashboard();
+    });
+  }
+
+  let resizeTimer;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (currentView() === "dashboard" && state.summary) drawDashboard();
+    }, 150);
+  });
+}
+
+wire();
+refresh().catch((error) => toast(error.message));

@@ -1,0 +1,44 @@
+# Your library and any exports of it
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.csv
+*.tsv
+*.xls
+*.xlsx
+
+# Secrets and personal values
+.env
+.env.*
+!.env.example
+.private-patterns
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+credentials*.json
+.netrc
+
+# Claude Code personal settings and worktrees
+.claude/settings.local.json
+.claude/worktrees/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Operating system and editors
+.DS_Store
+.idea/
+.vscode/
+*.log

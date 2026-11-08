@@ -1,0 +1,3 @@
+#!/bin/sh
+# Commit messages get pushed too, so they are checked like files.
+exec python3 -B scripts/check_private.py --message "$1"

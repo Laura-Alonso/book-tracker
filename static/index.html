@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Book Tracker</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Book Tracker</h1>
+    <nav>
+      <a href="#library" data-view="library">Library</a>
+      <a href="#dashboard" data-view="dashboard">Dashboard</a>
+    </nav>
+    <button id="add-book" class="primary">Add book</button>
+  </header>
+
+  <main>
+    <section id="library" hidden>
+      <div class="toolbar">
+        <div id="status-tabs" class="tabs" role="group" aria-label="Filter by status"></div>
+        <input id="lib-query" type="search" placeholder="Filter by title or author" aria-label="Filter by title or author">
+        <select id="lib-sort" aria-label="Sort books">
+          <option value="added">Recently added</option>
+          <option value="finished">Recently finished</option>
+          <option value="title">Title</option>
+          <option value="author">Author</option>
+        </select>
+      </div>
+      <p id="lib-summary" class="muted"></p>
+      <ul id="book-list" class="book-list"></ul>
+      <div id="lib-empty" class="empty" hidden></div>
+    </section>
+
+    <section id="dashboard" hidden>
+      <div class="toolbar">
+        <label>Finished in <select id="f-year"></select></label>
+        <label>Status <select id="f-status"></select></label>
+        <label>Genre <select id="f-genre"></select></label>
+        <label>Country <select id="f-country"></select></label>
+        <button id="add-widget" class="push-right">Add chart</button>
+      </div>
+      <div id="kpis" class="kpis"></div>
+      <div id="widgets" class="widgets"></div>
+    </section>
+  </main>
+
+  <dialog id="book-dialog">
+    <div class="dialog-head">
+      <h2 id="dialog-title">Add book</h2>
+      <button id="dialog-close" class="ghost" aria-label="Close">✕</button>
+    </div>
+
+    <form id="lookup-form" class="lookup">
+      <input id="lookup-q" type="search" placeholder="Search by title, author or ISBN" aria-label="Search the catalog">
+      <button type="submit">Search</button>
+    </form>
+    <p id="lookup-status" class="muted" role="status"></p>
+    <ul id="lookup-results" class="lookup-results"></ul>
+
+    <form id="book-form" class="book-form" method="dialog">
+      <label class="wide">Title <input name="title" required></label>
+      <label>Author <input name="author"></label>
+      <label>Status
+        <select name="status">
+          <option value="pending">Pending</option>
+          <option value="reading">Reading</option>
+          <option value="read">Read</option>
+          <option value="abandoned">Abandoned</option>
+        </select>
+      </label>
+      <label>Pages <input name="pages" type="number" min="1"></label>
+      <label>Current page <input name="current_page" type="number" min="0"></label>
+      <label>Genre <input name="genre" list="genre-options"></label>
+      <label>Author's country <input name="country" list="country-options"></label>
+      <label>Publication year <input name="pub_year" type="number" min="0"></label>
+      <label>Rating
+        <select name="rating">
+          <option value="">No rating</option>
+          <option value="1">1 ★</option>
+          <option value="2">2 ★</option>
+          <option value="3">3 ★</option>
+          <option value="4">4 ★</option>
+          <option value="5">5 ★</option>
+        </select>
+      </label>
+      <label>Started <input name="started_on" type="date"></label>
+      <label>Finished <input name="finished_on" type="date"></label>
+      <label class="wide">Notes <textarea name="notes" rows="2"></textarea></label>
+      <p id="form-error" class="error wide" role="alert" hidden></p>
+      <div class="form-actions wide">
+        <button type="button" id="delete-book" class="danger" hidden>Delete</button>
+        <button type="submit" class="primary push-right">Save</button>
+      </div>
+    </form>
+    <datalist id="genre-options"></datalist>
+    <datalist id="country-options"></datalist>
+  </dialog>
+
+  <div id="tip" class="tip" hidden></div>
+  <div id="toast" class="toast" role="alert" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>
