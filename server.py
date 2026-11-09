@@ -37,17 +37,16 @@ def _search(conn, query):
     return {"results": catalog.search_books(text)}
 
 
-def _country(conn, query):
+def _author(conn, query):
     name = query.get("author", "").strip()
     if not name:
         raise BadRequest("An author name is required")
     # Wikidata rate-limits quickly, so authors already in the library skip it.
-    known = store.known_country(conn, name)
-    return {"country": known or catalog.author_country(name)}
-
-
-def _meta(conn, query):
-    return dict(store.meta(conn), common_genres=catalog.COMMON_GENRES)
+    known = store.known_author(conn, name)
+    if None not in known.values():
+        return known
+    found = catalog.author_details(name)
+    return {key: found[key] if known[key] is None else known[key] for key in known}
 
 
 def _stats(conn, query):
@@ -72,11 +71,11 @@ def _reorder(conn, body):
 GET_ROUTES = {
     "/api/books": lambda conn, query: store.list_books(conn),
     "/api/widgets": lambda conn, query: store.list_widgets(conn),
-    "/api/meta": _meta,
+    "/api/meta": lambda conn, query: store.meta(conn),
     "/api/stats": _stats,
     "/api/summary": lambda conn, query: store.summary(conn, _filters(query)),
     "/api/lookup/search": _search,
-    "/api/lookup/country": _country,
+    "/api/lookup/author": _author,
 }
 POST_ROUTES = {
     "/api/books": store.create_book,

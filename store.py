@@ -5,16 +5,33 @@ from collections import namedtuple
 from datetime import date
 
 STATUSES = ("pending", "reading", "read", "abandoned")
-CATEGORIES = ("Fiction", "Non-fiction")
-ORIGINS = ("gift", "recommendation")
+GENRES = {
+    "Fiction": (
+        "History", "Drama", "Science fiction", "Contemporary",
+        "Dystopia/Utopia", "Fantasy", "Existential", "Mystery", "Tale",
+        "Heritage", "Adventure", "Humor", "Crime",
+    ),
+    "Non-fiction": ("Philosophy", "Psychology", "Science", "Anthropology", "Scientific dissemination"),
+}
+CATEGORIES = tuple(GENRES)
+ALL_GENRES = tuple(genre for genres in GENRES.values() for genre in genres)
+LANGUAGES = (
+    "Arabic", "Basque", "Catalan", "Chinese", "Dutch", "English", "French",
+    "Galician", "German", "Greek", "Italian", "Japanese", "Korean", "Latin",
+    "Portuguese", "Russian", "Spanish", "Other",
+)
+# Stored in origin and origin_detail when the answer is "none", which is
+# different from NULL (not answered yet). Charts and suggestions skip it.
+NO_ORIGIN = "none"
+ORIGINS = ("gift", "recommendation", NO_ORIGIN)
 FORMATS = ("Paper", "Ebook", "Audiobook")
 MAX_READINGS = 100
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 
 BOOK_COLUMNS = (
-    "title", "author", "status", "pages", "category", "genre", "country",
-    "pub_year", "rating", "origin", "origin_detail", "isbn", "cover_url",
-    "ol_key", "quote", "notes",
+    "title", "author", "status", "pages", "category", "genre", "language",
+    "country", "author_nobel", "pub_year", "rating", "origin", "origin_detail",
+    "isbn", "cover_url", "ol_key", "quote", "notes",
 )
 
 # The tables below describe schema version 2. New databases are created at
@@ -95,6 +112,44 @@ PRAGMA user_version = 3;
 COMMIT;
 """
 
+# Genres became a fixed list. Names are written out because this describes the
+# list as it was at version 4, even if GENRES changes later. author_nobel stays
+# NULL until an author has been looked up, which is different from 0 (no prize).
+MIGRATE_3_TO_4 = """
+BEGIN;
+ALTER TABLE books ADD COLUMN language TEXT;
+ALTER TABLE books ADD COLUMN author_nobel INTEGER;
+UPDATE books SET genre = 'Crime' WHERE genre = 'Mystery & crime';
+UPDATE books SET genre = 'Mystery' WHERE genre = 'Thriller';
+UPDATE books SET genre = NULL WHERE genre NOT IN (
+    'Historical fiction', 'Drama', 'Science fiction', 'Contemporary',
+    'Dystopia/Utopia', 'Fantasy', 'Existential', 'Mystery', 'Short stories',
+    'Slice of life', 'Adventure', 'Humor', 'Crime',
+    'Philosophy', 'Psychology', 'Science', 'Anthropology', 'Popular science'
+);
+UPDATE books SET genre = NULL
+    WHERE (category = 'Fiction' AND genre IN
+              ('Philosophy', 'Psychology', 'Science', 'Anthropology', 'Popular science'))
+       OR (category = 'Non-fiction' AND genre NOT IN
+              ('Philosophy', 'Psychology', 'Science', 'Anthropology', 'Popular science'));
+UPDATE books SET category = CASE
+        WHEN genre IN ('Philosophy', 'Psychology', 'Science', 'Anthropology', 'Popular science')
+        THEN 'Non-fiction' ELSE 'Fiction' END
+    WHERE category IS NULL AND genre IS NOT NULL;
+PRAGMA user_version = 4;
+COMMIT;
+"""
+
+MIGRATE_4_TO_5 = """
+BEGIN;
+UPDATE books SET genre = 'History' WHERE genre = 'Historical fiction';
+UPDATE books SET genre = 'Tale' WHERE genre = 'Short stories';
+UPDATE books SET genre = 'Heritage' WHERE genre = 'Slice of life';
+UPDATE books SET genre = 'Scientific dissemination' WHERE genre = 'Popular science';
+PRAGMA user_version = 5;
+COMMIT;
+"""
+
 DEFAULT_WIDGETS = (
     ("finish_month", "pages"),
     ("finish_year", "books"),
@@ -155,11 +210,14 @@ def _rating_label(key):
 DIMENSIONS = {
     "category": Dimension("Fiction or non-fiction", "category", "category", None, str),
     "genre": Dimension("Genre", "genre", "category", None, str),
+    "language": Dimension("Language", "language", "category", None, str),
     "author": Dimension("Author", "author", "category", None, str),
     "country": Dimension("Author's country", "country", "category", None, str),
     "status": Dimension("Status", "status", "category", None, _capitalized),
-    "origin": Dimension("Gift or recommendation", "origin", "category", None, _capitalized),
-    "origin_detail": Dimension("Who or where it came from", "origin_detail", "category", None, str),
+    "origin": Dimension("Gift or recommendation", "NULLIF(origin, 'none')", "category", None, _capitalized),
+    "origin_detail": Dimension(
+        "Who or where it came from", "NULLIF(origin_detail, 'none')", "category", None, str,
+    ),
     "place": Dimension("Place read", "place", "category", None, str),
     "format": Dimension("Format", "format", "category", None, str),
     "pub_year": Dimension("Publication year", "pub_year", "ordered", 1, str),
@@ -256,6 +314,12 @@ def init_db(conn):
         version = 2
     if version == 2:
         conn.executescript(MIGRATE_2_TO_3)
+        version = 3
+    if version == 3:
+        conn.executescript(MIGRATE_3_TO_4)
+        version = 4
+    if version == 4:
+        conn.executescript(MIGRATE_4_TO_5)
 
 
 def backup_if_upgrading(path):
@@ -331,6 +395,27 @@ def _choice(data, field, options, label):
     return value
 
 
+def _flag(data, field):
+    """Return 1, 0, or None when the answer isn't known yet."""
+    value = data.get(field)
+    if value is None or value == "":
+        return None
+    if value not in (True, False):  # 1 and 0 compare equal to these
+        raise ValidationError("{} must be yes or no".format(field))
+    return int(value)
+
+
+def _category_and_genre(data):
+    category = _choice(data, "category", CATEGORIES, "category")
+    genre = _choice(data, "genre", ALL_GENRES, "genre")
+    if genre is None:
+        return category, None
+    owner = next(name for name, genres in GENRES.items() if genre in genres)
+    if category not in (None, owner):
+        raise ValidationError("{} is a genre of {}, not {}".format(genre, owner, category))
+    return owner, genre
+
+
 def clean_readings(items):
     if items is None:
         return []
@@ -363,17 +448,23 @@ def clean_book(data):
     if status not in STATUSES:
         raise ValidationError("Unknown status: {}".format(status))
 
+    category, genre = _category_and_genre(data)
     book = {
         "title": title,
         "status": status,
         "pages": _integer(data, "pages", 1, 100000),
         "pub_year": _integer(data, "pub_year", 0, date.today().year + 1),
         "rating": _rating(data),
-        "category": _choice(data, "category", CATEGORIES, "category"),
+        "category": category,
+        "genre": genre,
+        "language": _choice(data, "language", LANGUAGES, "language"),
+        "author_nobel": _flag(data, "author_nobel"),
         "origin": _choice(data, "origin", ORIGINS, "origin"),
     }
-    for field in ("author", "genre", "country", "origin_detail", "isbn", "cover_url", "ol_key", "quote", "notes"):
+    for field in ("author", "country", "origin_detail", "isbn", "cover_url", "ol_key", "quote", "notes"):
         book[field] = _text(data, field)
+    if book["origin"] == NO_ORIGIN:
+        book["origin_detail"] = NO_ORIGIN
     return book
 
 
@@ -402,13 +493,18 @@ def list_books(conn):
     return _attach_readings(conn, [dict(row) for row in rows])
 
 
-def known_country(conn, author):
-    row = conn.execute(
-        "SELECT country FROM books WHERE author = ? AND country IS NOT NULL"
-        " ORDER BY id DESC LIMIT 1",
-        (author,),
-    ).fetchone()
-    return row["country"] if row else None
+def known_author(conn, author):
+    """What the library already knows about an author, with None for the unknown."""
+    def latest(column):
+        row = conn.execute(
+            "SELECT {0} FROM books WHERE author = ? AND {0} IS NOT NULL"
+            " ORDER BY id DESC LIMIT 1".format(column),
+            (author,),
+        ).fetchone()
+        return row[0] if row else None
+
+    nobel = latest("author_nobel")
+    return {"country": latest("country"), "nobel": None if nobel is None else bool(nobel)}
 
 
 def get_book(conn, book_id):
@@ -638,13 +734,16 @@ def meta(conn):
         "statuses": list(STATUSES),
         "categories": list(CATEGORIES),
         "formats": list(FORMATS),
+        "genre_options": {name: list(genres) for name, genres in GENRES.items()},
+        "languages": list(LANGUAGES),
         "dimensions": [{"id": k, "label": d.label} for k, d in DIMENSIONS.items()],
         "metrics": [{"id": k, "label": m.label} for k, m in METRICS.items()],
         "genres": distinct("SELECT DISTINCT genre FROM books WHERE genre IS NOT NULL ORDER BY genre"),
         "countries": distinct("SELECT DISTINCT country FROM books WHERE country IS NOT NULL ORDER BY country"),
         "places": distinct("SELECT DISTINCT place FROM readings WHERE place IS NOT NULL ORDER BY place"),
         "origin_details": distinct(
-            "SELECT DISTINCT origin_detail FROM books WHERE origin_detail IS NOT NULL ORDER BY origin_detail"
+            "SELECT DISTINCT origin_detail FROM books"
+            " WHERE origin_detail IS NOT NULL AND origin_detail != 'none' ORDER BY origin_detail"
         ),
         "years": distinct(
             "SELECT DISTINCT substr(finished_on, 1, 4) AS y FROM readings"
