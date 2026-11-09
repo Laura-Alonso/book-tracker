@@ -14,6 +14,7 @@
       <a href="#dashboard" data-view="dashboard">Dashboard</a>
     </nav>
     <button id="add-book" class="primary">Add book</button>
+    <button id="sync-kobo">Sync Kobo</button>
   </header>
 
   <main>
@@ -115,6 +116,21 @@
     <datalist id="country-options"></datalist>
     <datalist id="place-options"></datalist>
     <datalist id="origin-options"></datalist>
+  </dialog>
+
+  <dialog id="kobo-dialog">
+    <div class="dialog-head">
+      <h2>Sync Kobo</h2>
+      <button id="kobo-close" class="ghost" aria-label="Close">✕</button>
+    </div>
+    <p id="kobo-summary" class="muted" role="status"></p>
+    <div id="kobo-sections"></div>
+    <p id="kobo-error" class="error" role="alert" hidden></p>
+    <div class="form-actions">
+      <button type="button" id="kobo-all">Select all</button>
+      <button type="button" id="kobo-none">Select none</button>
+      <button type="button" id="kobo-apply" class="primary push-right">Apply selected</button>
+    </div>
   </dialog>
 
   <div id="tip" class="tip" hidden></div>

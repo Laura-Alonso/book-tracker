@@ -17,6 +17,7 @@ scripts/setup.sh            # once per clone, turns on the git hooks
 - `server.py`: HTTP routes, bound to localhost only. It refuses other Host headers and non-JSON writes.
 - `store.py`: SQLite schema, validation and dashboard statistics.
 - `catalog.py`: Open Library and Wikidata lookups.
+- `kobo.py`: reads titles and status from a Kobo over USB. It must never write to the device.
 - `static/`: the interface in plain JavaScript. Page content is set with `textContent`, because book titles come from outside.
 - `docs/DIARY.md`: progress, pending work and the handoff between sessions.
 

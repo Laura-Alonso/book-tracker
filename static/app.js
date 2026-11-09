@@ -131,7 +131,7 @@ function renderLibrary() {
 
   const query = state.libQuery.trim().toLowerCase();
   const visible = state.books
-    .filter((book) => state.libStatus === "all" || book.status === state.libStatus)
+    .filter(inCurrentTab)
     .filter((book) => !query || `${book.title} ${book.author || ""}`.toLowerCase().includes(query))
     .sort(SORTERS[state.libSort]);
 
@@ -145,13 +145,18 @@ function renderLibrary() {
   empty.textContent = state.books.length ? "No books match this view." : "Your library is empty. Add your first book to get started.";
 }
 
+function inCurrentTab(book) {
+  if (state.libStatus === "all") return true;
+  return state.libStatus === "review" ? Boolean(book.needs_review) : book.status === state.libStatus;
+}
+
 function renderStatusTabs() {
-  const counts = { all: state.books.length };
+  const counts = { all: state.books.length, review: state.books.filter((book) => book.needs_review).length };
   for (const status of state.meta.statuses) {
     counts[status] = state.books.filter((book) => book.status === status).length;
   }
-  const tabs = ["all", ...state.meta.statuses].map((status) => h("button", {
-    text: `${capitalize(status)} ${counts[status]}`,
+  const tabs = ["all", ...state.meta.statuses, "review"].map((status) => h("button", {
+    text: `${status === "review" ? "To review" : capitalize(status)} ${counts[status]}`,
     "aria-pressed": String(state.libStatus === status),
     onclick: () => { state.libStatus = status; renderLibrary(); },
   }));
@@ -181,6 +186,7 @@ function bookRow(book) {
     coverImage(book.cover_url),
     h("div", {},
       h("button", { class: "book-title", text: book.title, onclick: () => openBookDialog(book) }),
+      book.needs_review ? h("span", { class: "review-badge", text: "To review" }) : null,
       h("div", { class: "book-meta", text: details }),
       history ? h("div", { class: "book-meta", text: history }) : null,
       book.quote ? h("div", { class: "book-quote", text: `“${book.quote}”` }) : null),
@@ -298,7 +304,9 @@ function openBookDialog(book) {
   $("#lookup-status").textContent = "";
   $("#lookup-q").value = "";
   $("#dialog-title").textContent = book ? "Edit book" : "Add book";
-  $("#lookup-form").hidden = Boolean(book);
+  // Books still to review can use the search too: they arrive with little more than a title.
+  const needsDetails = Boolean(book && book.needs_review);
+  $("#lookup-form").hidden = Boolean(book) && !needsDetails;
   $("#delete-book").hidden = !book;
   picked = null;
   if (book) {
@@ -315,7 +323,19 @@ function openBookDialog(book) {
   $("#book-dialog").showModal();
   (book ? form.elements.title : $("#lookup-q")).focus();
   // Books saved before Nobel marking existed get checked when they are opened.
-  if (book && book.author && book.author_nobel === null) lookUpAuthor(book.author);
+  if (needsDetails) {
+    $("#lookup-q").value = book.title;
+    searchCatalog();
+  } else if (book && book.author && book.author_nobel === null) {
+    lookUpAuthor(book.author);
+  }
+}
+
+function titleChanged() {
+  const title = form.elements.title.value.trim();
+  if ($("#lookup-form").hidden || !title) return;
+  $("#lookup-q").value = title;
+  searchCatalog();
 }
 
 // CSS can spot every other empty field by itself, but not an empty date.
@@ -352,8 +372,12 @@ function readingsFromForm() {
   }).filter((reading) => Object.values(reading).some(Boolean));
 }
 
-async function runLookup(event) {
+function runLookup(event) {
   event.preventDefault();
+  searchCatalog();
+}
+
+async function searchCatalog() {
   const query = $("#lookup-q").value.trim();
   if (!query) return;
   const token = ++lookupToken;
@@ -363,7 +387,8 @@ async function runLookup(event) {
   try {
     const { results } = await api(`/api/lookup/search?q=${encodeURIComponent(query)}`);
     if (token !== lookupToken) return;
-    status.textContent = results.length ? "" : "Nothing found. You can fill in the details below.";
+    const prompt = state.editingBook ? "Click the matching book to fill in its details." : "";
+    status.textContent = results.length ? prompt : "Nothing found. You can fill in the details below.";
     $("#lookup-results").replaceChildren(...results.map(resultRow));
   } catch (error) {
     if (token !== lookupToken) return;
@@ -384,7 +409,9 @@ function resultRow(result) {
 
 async function pickResult(result) {
   picked = result;
-  for (const field of ["title", "author", "pages", "pub_year"]) setField(field, result[field]);
+  // An existing book keeps its title, because that is how the Kobo sync recognizes it.
+  const fields = state.editingBook ? ["author", "pages", "pub_year"] : ["title", "author", "pages", "pub_year"];
+  for (const field of fields) setField(field, result[field]);
   setField("country", "");
   setNobel(null);
   $("#lookup-results").replaceChildren();
@@ -413,7 +440,7 @@ async function lookUpAuthor(name) {
 }
 
 function bookFromForm() {
-  const base = state.editingBook || picked || {};
+  const base = picked || state.editingBook || {};
   const book = { cover_url: base.cover_url, ol_key: base.ol_key, isbn: base.isbn, readings: readingsFromForm() };
   for (const field of form.elements) {
     if (field.name) book[field.name] = field.value === "" ? null : field.value;
@@ -428,7 +455,7 @@ async function saveBook(event) {
   const error = $("#form-error");
   error.hidden = true;
   try {
-    const book = bookFromForm();
+    const book = { ...bookFromForm(), reviewed: true };
     if (state.editingBook) await api(`/api/books/${state.editingBook.id}`, "PUT", book);
     else await api("/api/books", "POST", book);
     $("#book-dialog").close();
@@ -463,6 +490,78 @@ function prefillDates() {
     } else if (!rows.length) addReadingRow({ finished_on: today() });
   }
   if (status === "reading" && !open) addReadingRow({ started_on: today() });
+}
+
+// --- Kobo sync -------------------------------------------------------------
+
+let koboRows = [];
+
+async function openKoboDialog() {
+  const button = $("#sync-kobo");
+  button.disabled = true;
+  try {
+    renderKoboPreview(await api("/api/kobo/preview"));
+    $("#kobo-dialog").showModal();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function koboRow(item, detail, kind) {
+  const box = h("input", { type: "checkbox", checked: item.selected });
+  koboRows.push({ item, kind, box });
+  return h("li", {},
+    h("label", {}, box,
+      h("span", {},
+        `${item.title} · ${detail}`,
+        item.note ? h("span", { class: "kobo-note", text: item.note }) : null)));
+}
+
+function koboSection(title, rows) {
+  if (!rows.length) return [];
+  return [h("h3", { text: `${title} (${num(rows.length)})` }), h("ul", { class: "kobo-list" }, ...rows)];
+}
+
+function renderKoboPreview({ additions, changes, unchanged }) {
+  koboRows = [];
+  $("#kobo-error").hidden = true;
+  const added = additions.map((item) => koboRow(item, capitalize(item.status), "addition"));
+  const changed = changes.map((item) => koboRow(item, `${capitalize(item.from)} → ${capitalize(item.to)}`, "change"));
+  $("#kobo-sections").replaceChildren(
+    ...koboSection("New books", added),
+    ...koboSection("Status changes", changed));
+  const nothing = !additions.length && !changes.length;
+  $("#kobo-summary").textContent = nothing
+    ? "Your library already matches your Kobo."
+    : `${num(unchanged)} already up to date. Nothing is saved until you press Apply selected.`;
+  for (const id of ["#kobo-all", "#kobo-none", "#kobo-apply"]) $(id).hidden = nothing;
+}
+
+function selectAllKobo(checked) {
+  for (const row of koboRows) row.box.checked = checked;
+}
+
+async function applyKobo() {
+  const chosen = koboRows.filter((row) => row.box.checked);
+  const additions = chosen.filter((row) => row.kind === "addition")
+    .map(({ item }) => ({ title: item.title, status: item.status }));
+  const changes = chosen.filter((row) => row.kind === "change")
+    .map(({ item }) => ({ book_id: item.book_id, status: item.to }));
+  const error = $("#kobo-error");
+  error.hidden = true;
+  try {
+    const { added, updated } = await api("/api/kobo/apply", "POST", { additions, changes });
+    $("#kobo-dialog").close();
+    if (added) state.libStatus = "review";
+    location.hash = "#library";
+    await refresh();
+    toast(`Added ${num(added)} and updated ${num(updated)}.`);
+  } catch (problem) {
+    error.textContent = problem.message;
+    error.hidden = false;
+  }
 }
 
 // --- Dashboard filters -----------------------------------------------------
@@ -808,6 +907,11 @@ function dataTable(data, widget) {
 function wire() {
   window.addEventListener("hashchange", showView);
   $("#add-book").addEventListener("click", () => openBookDialog(null));
+  $("#sync-kobo").addEventListener("click", openKoboDialog);
+  $("#kobo-close").addEventListener("click", () => $("#kobo-dialog").close());
+  $("#kobo-all").addEventListener("click", () => selectAllKobo(true));
+  $("#kobo-none").addEventListener("click", () => selectAllKobo(false));
+  $("#kobo-apply").addEventListener("click", applyKobo);
   $("#dialog-close").addEventListener("click", () => $("#book-dialog").close());
   $("#lookup-form").addEventListener("submit", runLookup);
   form.addEventListener("submit", saveBook);
@@ -817,6 +921,7 @@ function wire() {
   form.elements.origin.addEventListener("change", originChanged);
   $("#no-origin-detail").addEventListener("change", (event) => setDetailNone(event.target.checked));
   form.elements.author.addEventListener("change", authorChanged);
+  form.elements.title.addEventListener("change", titleChanged);
   form.elements.author_nobel.addEventListener("change", (event) => { nobelState = event.target.checked; });
   $("#delete-book").addEventListener("click", deleteBook);
   $("#add-widget").addEventListener("click", addWidget);

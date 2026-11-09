@@ -1,7 +1,8 @@
 """SQLite storage, validation and dashboard statistics."""
 import shutil
 import sqlite3
-from collections import namedtuple
+import unicodedata
+from collections import Counter, namedtuple
 from datetime import date
 
 STATUSES = ("pending", "reading", "read", "abandoned")
@@ -26,7 +27,7 @@ NO_ORIGIN = "none"
 ORIGINS = ("gift", "recommendation", NO_ORIGIN)
 FORMATS = ("Paper", "Ebook", "Audiobook")
 MAX_READINGS = 100
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 BOOK_COLUMNS = (
     "title", "author", "status", "pages", "category", "genre", "language",
@@ -147,6 +148,13 @@ UPDATE books SET genre = 'Tale' WHERE genre = 'Short stories';
 UPDATE books SET genre = 'Heritage' WHERE genre = 'Slice of life';
 UPDATE books SET genre = 'Scientific dissemination' WHERE genre = 'Popular science';
 PRAGMA user_version = 5;
+COMMIT;
+"""
+
+MIGRATE_5_TO_6 = """
+BEGIN;
+ALTER TABLE books ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0;
+PRAGMA user_version = 6;
 COMMIT;
 """
 
@@ -320,6 +328,9 @@ def init_db(conn):
         version = 4
     if version == 4:
         conn.executescript(MIGRATE_4_TO_5)
+        version = 5
+    if version == 5:
+        conn.executescript(MIGRATE_5_TO_6)
 
 
 def backup_if_upgrading(path):
@@ -548,6 +559,9 @@ def update_book(conn, book_id, data):
     if cursor.rowcount == 0:
         raise NotFound("Book not found")
     _save_readings(conn, book_id, readings)
+    # Only the edit form sends this, so a quick status change keeps the mark.
+    if data.get("reviewed") is True:
+        conn.execute("UPDATE books SET needs_review = 0 WHERE id = ?", (book_id,))
     conn.commit()
     return get_book(conn, book_id)
 
@@ -557,6 +571,92 @@ def delete_book(conn, book_id):
     conn.commit()
     if cursor.rowcount == 0:
         raise NotFound("Book not found")
+
+
+# --- Kobo sync ------------------------------------------------------------
+
+READING_ORDER = {"pending": 0, "reading": 1, "read": 2}
+
+
+def title_key(title):
+    """Compare titles without caring about accents, capitals or spacing."""
+    decomposed = unicodedata.normalize("NFKD", title)
+    plain = "".join(char for char in decomposed if not unicodedata.combining(char))
+    return " ".join(plain.casefold().split())
+
+
+def _kobo_change(book, status, ambiguous_note):
+    current = book["status"]
+    note = ambiguous_note
+    if current == "abandoned":
+        note = note or "You marked this one as Abandoned."
+    elif READING_ORDER[status] < READING_ORDER[current]:
+        note = note or "This would move it back to an earlier status."
+    return {
+        "book_id": book["id"], "title": book["title"], "from": current, "to": status,
+        "selected": note is None, "note": note,
+    }
+
+
+def kobo_preview(conn, device_books):
+    """Compare what the Kobo reports with the library. Saves nothing."""
+    library = {}
+    for book in conn.execute("SELECT id, title, status FROM books ORDER BY id"):
+        library.setdefault(title_key(book["title"]), []).append(book)
+    copies = Counter(title_key(device["title"]) for device in device_books)
+
+    additions, changes, unchanged = [], [], 0
+    for device in device_books:
+        key = title_key(device["title"])
+        matches = library.get(key, [])
+        repeated = "This title is on the Kobo more than once." if copies[key] > 1 else None
+        if not matches:
+            note = repeated or (None if device["on_device"] else "In your Kobo account, but not downloaded.")
+            additions.append({
+                "title": device["title"], "status": device["status"],
+                "selected": note is None, "note": note,
+            })
+            continue
+        many = "More than one book in your library has this title." if len(matches) > 1 else None
+        for book in matches:
+            if book["status"] == device["status"]:
+                unchanged += 1
+            else:
+                changes.append(_kobo_change(book, device["status"], repeated or many))
+    return {"additions": additions, "changes": changes, "unchanged": unchanged}
+
+
+def _items(data, field):
+    items = data.get(field, []) if isinstance(data, dict) else None
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise ValidationError("Expected a list of {}".format(field))
+    return items
+
+
+def kobo_apply(conn, data):
+    """Save the choices made in the preview, either all of them or none."""
+    additions = [
+        clean_book({"title": item.get("title"), "status": item.get("status")})
+        for item in _items(data, "additions")
+    ]
+    changes = []
+    for item in _items(data, "changes"):
+        book_id, status = item.get("book_id"), item.get("status")
+        if type(book_id) is not int or status not in STATUSES:
+            raise ValidationError("Unknown book or status in the Kobo changes")
+        changes.append((status, book_id))
+
+    columns = BOOK_COLUMNS + ("needs_review",)
+    insert = "INSERT INTO books ({}) VALUES ({})".format(
+        ", ".join(columns), ", ".join("?" for _ in columns)
+    )
+    with conn:
+        for book in additions:
+            conn.execute(insert, [book[column] for column in BOOK_COLUMNS] + [1])
+        for status, book_id in changes:
+            if conn.execute("UPDATE books SET status = ? WHERE id = ?", (status, book_id)).rowcount == 0:
+                raise NotFound("Book not found")
+    return {"added": len(additions), "updated": len(changes)}
 
 
 # --- Widgets --------------------------------------------------------------
