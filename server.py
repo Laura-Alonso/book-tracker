@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import catalog
+import kobo
 import store
 
 ROOT = Path(__file__).resolve().parent
@@ -49,6 +50,13 @@ def _author(conn, query):
     return {key: found[key] if known[key] is None else known[key] for key in known}
 
 
+def _kobo_preview(conn, query):
+    try:
+        return store.kobo_preview(conn, kobo.read_books())
+    except kobo.KoboError as error:
+        raise BadRequest(str(error))
+
+
 def _stats(conn, query):
     return store.stats(conn, query.get("dimension"), query.get("metric"), _filters(query))
 
@@ -76,9 +84,11 @@ GET_ROUTES = {
     "/api/summary": lambda conn, query: store.summary(conn, _filters(query)),
     "/api/lookup/search": _search,
     "/api/lookup/author": _author,
+    "/api/kobo/preview": _kobo_preview,
 }
 POST_ROUTES = {
     "/api/books": store.create_book,
+    "/api/kobo/apply": store.kobo_apply,
     "/api/widgets": store.create_widget,
 }
 BOOK_PATH = re.compile(r"^/api/books/(\d+)$")

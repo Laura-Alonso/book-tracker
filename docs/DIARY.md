@@ -6,16 +6,15 @@ Updated with the `diary` skill (`/diary`). New sessions load "Pick up here" and 
 
 _Last updated: 2026-11-09, branch `develop`._
 
-- The app works: library, add a book through catalog search, re-reads with place and format, and a configurable dashboard. Run it with `python3 server.py`, or `python3 server.py --dev` to experiment on a separate database.
-- The project is in a private GitHub repo. `main` is production and `develop` is where work happens. `main`, local and on GitHub, was merged from `develop` through pull requests #1 and #2 and has the same files as `develop` at `4236d5c`.
-- **On `develop`, not yet on `main`:** language, Nobel marking, the fixed genre list, highlighting of empty fields, the None option for origin, and schema version 5. The user tried the form with `--dev` and likes how it looks. A dev server started before these changes must be restarted.
-- Merge `develop` into `main` only when the user asks. The real library is still at schema 3. It upgrades to schema 5 the next time the app starts from this code without `--dev`, leaving a backup at `data/books.db.v3.bak`. Genres not on the new list are cleared by that upgrade. After it, `main` still opens the library and keeps the new data, but doesn't show the new fields until this work is merged (tried on an in-memory copy). `--dev` only picks the database: the code that runs is whatever branch is checked out.
-- **Never push without the user's explicit approval for that specific push.** A request to commit is not approval to push. Claude Code now also prompts for it, through `permissions.ask` in `.claude/settings.json`. Run the `audit` skill before every push.
-- `develop` is pushed, including the session hook fix, the push permission, the `audit` skill, `.githooks/pre-push` and the `--outgoing` scan. The hook prints nothing when a push is clean, so a live block has not been seen yet.
-- Commits are checked automatically for keys and personal information by `.githooks/`, which needs `scripts/setup.sh` once per clone.
-- The local folder was renamed from `book_tracker` to `book-tracker`. Sessions must start from the new folder.
-- The SessionStart hook fired in a live session on 2026-11-09. The Stop hook has only been tested by running it directly.
-- **Next step:** ask the user to add real books, then ask which charts or breakdowns are missing.
+- The app works: library, catalog search, re-reads, a configurable dashboard, and now Kobo sync. `python3 server.py` opens the real library, and `python3 server.py --dev` a practice one. `--dev` only picks the database: the code that runs is whatever branch is checked out.
+- `main`, local and on GitHub, is at `f87ec9d` with the same code as `develop` at `b7f68cb`. Merge to `main` only when the user asks.
+- **On `develop`, not yet on `main`:** Kobo sync (`kobo.py`, the Sync Kobo dialog), the To review mark, catalog search for books to review, and schema version 6.
+- The user tested a fresh Kobo import in `--dev` and confirmed it works, including the search on To review books.
+- **Next step:** merge to `main` when the user asks, then ask what comes next.
+- The dev library was emptied before that test, with a copy in `data/dev.db.before-reimport.bak`. The real library is still at schema 5 with `data/books.db.v3.bak` as its backup, and upgrades to 6 the next time it starts on this code. A server started before a Python change must be restarted.
+- **Never push without explicit approval for that specific push**, and run the `audit` skill before every push. No Claude attribution in commits or pull requests.
+- The commit and push hooks in `.githooks/` need `scripts/setup.sh` once per clone.
+- Page behavior can be tested with Google Chrome: `--headless=new --virtual-time-budget=60000 --dump-dom`, against a throwaway server with a test script added to a temporary copy of `static/`. Safari automation is off.
 - Wikidata rate-limits quickly. Avoid bursts of author lookups when testing.
 
 ## Pending
@@ -46,9 +45,26 @@ _Last updated: 2026-11-09, branch `develop`._
 - Genres are a fixed list in `store.GENRES`, set by the user and grouped under Fiction or Non-fiction, so a genre always implies its type. The user's translations are final: Costumbrismo is Heritage, Intriga is Mystery, Divulgación is Scientific dissemination, Historia is History and Cuentos is Tale.
 - Type and genre are never guessed from the catalog, at the user's request. The user always chooses them.
 - `none` in `origin` or `origin_detail` means the user answered "none", while NULL means not answered and is highlighted in the form. Choosing none for `origin` forces it on `origin_detail`. Charts and suggestions leave it out.
+- Kobo sync reads only title and status, over USB, and never writes to the device. The user chose information only, with no ebook files. Changes are previewed and confirmed. Status moving backward, Abandoned books, repeated titles and books not downloaded are shown but left unticked.
+- `needs_review` marks books imported from the Kobo. It is cleared only by saving the edit form, so a quick status change in the list keeps it.
 - `author_nobel` is unknown (NULL) until the author is looked up, which is different from 0 (no prize). Any Nobel counts, not only Literature, and the user can correct the checkbox.
 
 ## Log
+
+### 2026-11-09: Kobo sync and To review mark
+
+- Added a Sync Kobo button with a preview of new books and status changes, matching titles without regard to accents, capitals or spacing.
+- Imported books get a To review badge and tab. Schema version 6.
+- Opening a book still to review now searches the catalog for its title, and typing a title in the form searches too. Picking a result on an existing book keeps its title, so the Kobo sync still recognizes it, and saves its cover.
+- Verified in headless Chrome on a temporary copy of the dev library with the real catalog, for 4 books: the search runs on opening and clicking a result fills the fields. Sync Kobo itself was used by the user, not driven by a test. The user still reported empty fields, so a prompt to click the matching book was added. Whether that resolves it is not known yet.
+- Kobo status maps 0 to pending, 1 to reading and 2 to read. Imported books have no reading dates, so they stay out of the charts by month until dates are added.
+- Verified: 124 unit tests, and a rehearsal against the real device with in-memory copies of both libraries. The device database was byte-for-byte unchanged, a second sync offered nothing new. `app.js` parses, but the dialog was not driven in a browser.
+
+### 2026-11-09: Released to main
+
+- Merged `develop` into `main` at the user's request (`f87ec9d`) and pushed it, after the `audit` skill passed. All 101 unit tests passed on `main` after the merge.
+- The real library was upgraded to schema 5 when the user started the app. Its books and readings are intact, and the previous version is in `data/books.db.v3.bak`.
+- Local and GitHub `main` match.
 
 ### 2026-11-09: Final genre names, no guessing, empty-field highlight
 
