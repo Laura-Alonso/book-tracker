@@ -61,8 +61,8 @@
     <ul id="lookup-results" class="lookup-results"></ul>
 
     <form id="book-form" class="book-form" method="dialog">
-      <label class="wide">Title <input name="title" required></label>
-      <label>Author <input name="author"></label>
+      <label class="wide">Title <input name="title" placeholder=" " required></label>
+      <label>Author <input name="author" placeholder=" "></label>
       <label>Status
         <select name="status">
           <option value="pending">Pending</option>
@@ -71,7 +71,7 @@
           <option value="abandoned">Abandoned</option>
         </select>
       </label>
-      <label>Pages <input name="pages" type="number" min="1"></label>
+      <label>Pages <input name="pages" type="number" min="1" placeholder=" "></label>
       <label>Type
         <select name="category">
           <option value="">Not set</option>
@@ -79,18 +79,24 @@
           <option value="Non-fiction">Non-fiction</option>
         </select>
       </label>
-      <label>Genre <input name="genre" list="genre-options"></label>
-      <label>Author's country <input name="country" list="country-options"></label>
-      <label>Publication year <input name="pub_year" type="number" min="0"></label>
-      <label>Rating (1 to 5, like 4.2) <input name="rating" type="number" min="1" max="5" step="0.1"></label>
+      <label>Genre <select name="genre"></select></label>
+      <label>Language <select name="language"></select></label>
+      <label>Author's country <input name="country" list="country-options" placeholder=" "></label>
+      <label class="check"><input name="author_nobel" type="checkbox"> Author won a Nobel Prize</label>
+      <label>Publication year <input name="pub_year" type="number" min="0" placeholder=" "></label>
+      <label>Rating (1 to 5, like 4.2) <input name="rating" type="number" min="1" max="5" step="0.1" placeholder=" "></label>
       <label>How it came to me
         <select name="origin">
           <option value="">Not set</option>
           <option value="gift">Gift</option>
           <option value="recommendation">Recommendation</option>
+          <option value="none">None</option>
         </select>
       </label>
-      <label>Who or where it came from <input name="origin_detail" list="origin-options"></label>
+      <div class="origin-detail">
+        <label>Who or where it came from <input name="origin_detail" list="origin-options" placeholder=" "></label>
+        <label class="check"><input id="no-origin-detail" type="checkbox"> None</label>
+      </div>
       <div class="wide readings">
         <div class="readings-head">
           <span>Times I've read it</span>
@@ -98,15 +104,14 @@
         </div>
         <div id="readings-list"></div>
       </div>
-      <label class="wide">Most relevant phrase <textarea name="quote" rows="2"></textarea></label>
-      <label class="wide">Notes <textarea name="notes" rows="2"></textarea></label>
+      <label class="wide">Most relevant phrase <textarea name="quote" rows="2" placeholder=" "></textarea></label>
+      <label class="wide">Notes <textarea name="notes" rows="2" placeholder=" "></textarea></label>
       <p id="form-error" class="error wide" role="alert" hidden></p>
       <div class="form-actions wide">
         <button type="button" id="delete-book" class="danger" hidden>Delete</button>
         <button type="submit" class="primary push-right">Save</button>
       </div>
     </form>
-    <datalist id="genre-options"></datalist>
     <datalist id="country-options"></datalist>
     <datalist id="place-options"></datalist>
     <datalist id="origin-options"></datalist>

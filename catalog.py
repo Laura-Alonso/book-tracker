@@ -9,37 +9,24 @@ from datetime import date
 from functools import lru_cache
 
 USER_AGENT = "BookTracker/0.1 (personal local app)"
-SEARCH_FIELDS = "key,title,author_name,first_publish_year,number_of_pages_median,subject,cover_i"
+SEARCH_FIELDS = "key,title,author_name,first_publish_year,number_of_pages_median,cover_i"
 WRITER_WORDS = re.compile(
-    r"writer|author|novelist|poet|playwright|essayist|journalist|historian|philosopher",
+    r"writer|author|novelist|poet|playwright|essayist|journalist|historian|philosopher"
+    r"|scientist|physicist|chemist|biologist|physician|mathematician|economist"
+    r"|psychologist|anthropologist|sociologist",
     re.IGNORECASE,
 )
 
-FICTION_GENRES = (
-    ("Science fiction", ("science fiction", "dystopia")),
-    ("Fantasy", ("fantasy",)),
-    ("Horror", ("horror",)),
-    ("Mystery & crime", ("detective", "mystery", "crime fiction", "murder")),
-    ("Thriller", ("thriller", "suspense")),
-    ("Romance", ("romance", "love stories")),
-    ("Historical fiction", ("historical fiction", "fiction, historical")),
-    ("Children & YA", ("juvenile", "children", "young adult")),
-)
-NONFICTION_GENRES = (
-    ("Biography & memoir", ("biography", "autobiography", "memoir")),
-    ("Poetry", ("poetry",)),
-    ("Drama", ("drama", "plays")),
-    ("Philosophy", ("philosophy",)),
-    ("Psychology", ("psychology",)),
-    ("Business", ("business", "economics", "management")),
-    ("Self-help", ("self-help", "self help", "personal development")),
-    ("Science", ("science", "physics", "biology", "astronomy", "mathematics")),
-    ("History", ("history",)),
-    ("Essays", ("essays",)),
-)
-COMMON_GENRES = sorted(
-    {name for name, _ in FICTION_GENRES + NONFICTION_GENRES} | {"Fiction", "Non-fiction"}
-)
+# Wikidata items for the prizes, in "award received" (P166) claims.
+NOBEL_PRIZES = frozenset((
+    "Q7191",  # Nobel Prize
+    "Q37922",  # Literature
+    "Q38104",  # Physics
+    "Q44585",  # Chemistry
+    "Q80061",  # Physiology or Medicine
+    "Q35637",  # Peace
+    "Q47170",  # Economic Sciences
+))
 
 
 class CatalogError(RuntimeError):
@@ -58,32 +45,6 @@ def _get_json(url, params):
         raise CatalogError(str(error))
 
 
-def guess_genre(subjects):
-    """Map Open Library's free-form subjects to one broad genre."""
-    lowered = [s.lower() for s in subjects or []]
-
-    def matches(words):
-        return any(word in subject for subject in lowered for word in words)
-
-    for name, words in FICTION_GENRES:
-        if matches(words):
-            return name
-    if matches(("fiction", "novel")):
-        return "Fiction"
-    for name, words in NONFICTION_GENRES:
-        if matches(words):
-            return name
-    return None
-
-
-def guess_category(genre):
-    """Poetry and drama don't fit either side, so they are left for the user."""
-    if genre is None or genre in ("Poetry", "Drama"):
-        return None
-    fiction = {name for name, _ in FICTION_GENRES} | {"Fiction"}
-    return "Fiction" if genre in fiction else "Non-fiction"
-
-
 def _isbn_in(query):
     digits = re.sub(r"[\s-]", "", query)
     return digits if re.fullmatch(r"\d{9}[\dXx]|\d{13}", digits) else None
@@ -100,15 +61,13 @@ def search_books(query):
         authors = doc.get("author_name") or []
         year = doc.get("first_publish_year")
         cover = doc.get("cover_i")
-        genre = guess_genre(doc.get("subject"))
+        # Type and genre are never filled in from here: the user always chooses them.
         results.append({
             "title": doc.get("title"),
             # Only the first author, so the by-author chart groups cleanly.
             "author": authors[0] if authors else None,
             "pub_year": year if year and 0 <= year <= date.today().year + 1 else None,
             "pages": doc.get("number_of_pages_median"),
-            "genre": genre,
-            "category": guess_category(genre),
             "cover_url": "https://covers.openlibrary.org/b/id/{}-M.jpg".format(cover) if cover else None,
             "ol_key": doc.get("key"),
             # A work has many editions, so an ISBN is kept only if the user gave one.
@@ -130,6 +89,14 @@ def _current_citizenship(claims):
     return None
 
 
+def _has_nobel(claims):
+    for claim in claims:
+        value = claim.get("mainsnak", {}).get("datavalue", {}).get("value", {})
+        if claim.get("rank") != "deprecated" and value.get("id") in NOBEL_PRIZES:
+            return True
+    return False
+
+
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 
 
@@ -143,8 +110,11 @@ def _country_label(entity):
 
 
 @lru_cache(maxsize=512)
-def author_country(name):
-    """Return the author's country of citizenship, or None if not confidently found."""
+def author_details(name):
+    """Return the author's country of citizenship and whether they won a Nobel.
+
+    Both are None when the author can't be confidently found.
+    """
     api = WIKIDATA_API
     found = _get_json(api, {
         "action": "wbsearchentities", "search": name, "language": "en",
@@ -155,10 +125,13 @@ def author_country(name):
         None,
     )
     if entity is None:
-        return None
+        return {"country": None, "nobel": None}
 
     claims = _get_json(api, {
         "action": "wbgetentities", "ids": entity, "props": "claims", "format": "json",
-    })["entities"][entity].get("claims", {}).get("P27", [])
-    country = _current_citizenship(claims)
-    return _country_label(country) if country else None
+    })["entities"][entity].get("claims", {})
+    country = _current_citizenship(claims.get("P27", []))
+    return {
+        "country": _country_label(country) if country else None,
+        "nobel": _has_nobel(claims.get("P166", [])),
+    }

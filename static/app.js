@@ -18,6 +18,7 @@ const state = {
 const TOP_BARS = 10;
 const FULL_WIDTH_FROM = 30;
 const KEYBOARD_MARK_LIMIT = 40;
+const NO_ORIGIN = "none";
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -108,8 +109,9 @@ async function refresh() {
 }
 
 function fillDatalists() {
-  const genres = [...new Set([...state.meta.common_genres, ...state.meta.genres])].sort();
-  $("#genre-options").replaceChildren(...genres.map((value) => h("option", { value })));
+  form.elements.language.replaceChildren(
+    h("option", { value: "", text: "Not set" }),
+    ...state.meta.languages.map((value) => h("option", { value, text: value })));
   $("#country-options").replaceChildren(...state.meta.countries.map((value) => h("option", { value })));
   $("#place-options").replaceChildren(...state.meta.places.map((value) => h("option", { value })));
   $("#origin-options").replaceChildren(...state.meta.origin_details.map((value) => h("option", { value })));
@@ -165,8 +167,8 @@ function coverImage(url) {
 
 function bookRow(book) {
   const details = [
-    book.author, book.pub_year, book.pages ? `${num(book.pages)} pages` : null,
-    book.category, book.genre, book.country, originText(book),
+    book.author, book.author_nobel ? "Nobel Prize" : null, book.pub_year, book.pages ? `${num(book.pages)} pages` : null,
+    book.category, book.genre, book.language, book.country, originText(book),
   ].filter(Boolean).join(" · ");
   const history = readingSummary(book);
 
@@ -187,9 +189,10 @@ function bookRow(book) {
 }
 
 function originText(book) {
-  const kind = book.origin ? capitalize(book.origin) : "";
-  if (!book.origin_detail) return kind || null;
-  return kind ? `${kind} from ${book.origin_detail}` : `From ${book.origin_detail}`;
+  const kind = book.origin && book.origin !== NO_ORIGIN ? capitalize(book.origin) : "";
+  const detail = book.origin_detail === NO_ORIGIN ? null : book.origin_detail;
+  if (!detail) return kind || null;
+  return kind ? `${kind} from ${detail}` : `From ${detail}`;
 }
 
 function readingSummary(book) {
@@ -223,9 +226,67 @@ async function changeStatus(book, status) {
 const form = $("#book-form");
 let lookupToken = 0;
 let picked = null;
+// True or false once known. Null means the author hasn't been looked up.
+let nobelState = null;
 
 function setField(name, value) {
   form.elements[name].value = value === null || value === undefined ? "" : value;
+}
+
+function setNobel(value) {
+  nobelState = value;
+  form.elements.author_nobel.checked = Boolean(value);
+}
+
+// Only the chosen type's genres are offered, or all of them, grouped, if no type is set.
+function fillGenreOptions(selected) {
+  const groups = state.meta.genre_options;
+  const category = form.elements.category.value;
+  const option = (value) => h("option", { value, text: value });
+  const choices = category
+    ? groups[category].map(option)
+    : Object.entries(groups).map(([label, genres]) => h("optgroup", { label }, ...genres.map(option)));
+  form.elements.genre.replaceChildren(h("option", { value: "", text: "Not set" }), ...choices);
+  setField("genre", selected);
+}
+
+function setDetailNone(isNone) {
+  const input = form.elements.origin_detail;
+  $("#no-origin-detail").checked = isNone;
+  input.disabled = isNone;
+  input.placeholder = isNone ? "None" : " ";
+  if (isNone) input.value = "";
+}
+
+function originChanged() {
+  const box = $("#no-origin-detail");
+  if (form.elements.origin.value === NO_ORIGIN) {
+    box.disabled = true;
+    setDetailNone(true);
+  } else if (box.disabled) {
+    // It was only None because the answer above was, so it's open again.
+    box.disabled = false;
+    setDetailNone(false);
+  }
+}
+
+function genreChanged() {
+  const genre = form.elements.genre.value;
+  if (!genre || form.elements.category.value) return;
+  const groups = state.meta.genre_options;
+  setField("category", Object.keys(groups).find((name) => groups[name].includes(genre)));
+  fillGenreOptions(genre);
+}
+
+function authorChanged() {
+  const name = form.elements.author.value.trim();
+  setNobel(null);
+  if (name) {
+    lookUpAuthor(name);
+  } else {
+    lookupToken++;
+    $("#lookup-status").textContent = "";
+  }
 }
 
 function openBookDialog(book) {
@@ -242,18 +303,33 @@ function openBookDialog(book) {
   picked = null;
   if (book) {
     for (const field of form.elements) {
-      if (field.name) setField(field.name, book[field.name]);
+      if (field.name && field.type !== "checkbox") setField(field.name, book[field.name]);
     }
   }
+  fillGenreOptions(book ? book.genre : null);
+  setNobel(book ? book.author_nobel : null);
+  setDetailNone(Boolean(book) && book.origin_detail === NO_ORIGIN);
+  $("#no-origin-detail").disabled = form.elements.origin.value === NO_ORIGIN;
   $("#readings-list").replaceChildren();
   if (book) book.readings.forEach(addReadingRow);
   $("#book-dialog").showModal();
   (book ? form.elements.title : $("#lookup-q")).focus();
+  // Books saved before Nobel marking existed get checked when they are opened.
+  if (book && book.author && book.author_nobel === null) lookUpAuthor(book.author);
+}
+
+// CSS can spot every other empty field by itself, but not an empty date.
+function markDate(input) {
+  input.classList.toggle("empty", !input.value);
 }
 
 function addReadingRow(reading = {}) {
-  const dateInput = (field) => h("input", { type: "date", value: reading[field] || "", "data-field": field });
-  const place = h("input", { type: "text", value: reading.place || "", "data-field": "place" });
+  const dateInput = (field) => {
+    const input = h("input", { type: "date", value: reading[field] || "", "data-field": field, oninput: () => markDate(input) });
+    markDate(input);
+    return input;
+  };
+  const place = h("input", { type: "text", value: reading.place || "", placeholder: " ", "data-field": "place" });
   place.setAttribute("list", "place-options");
   const format = h("select", { "data-field": "format" },
     h("option", { value: "", text: "Not set" }),
@@ -296,7 +372,7 @@ async function runLookup(event) {
 }
 
 function resultRow(result) {
-  const details = [result.author, result.pub_year, result.pages ? `${num(result.pages)} pages` : null, result.genre]
+  const details = [result.author, result.pub_year, result.pages ? `${num(result.pages)} pages` : null]
     .filter(Boolean).join(" · ");
   return h("li", {},
     h("button", { type: "button", class: "result", onclick: () => pickResult(result) },
@@ -308,23 +384,28 @@ function resultRow(result) {
 
 async function pickResult(result) {
   picked = result;
-  for (const field of ["title", "author", "pages", "category", "genre", "pub_year"]) setField(field, result[field]);
+  for (const field of ["title", "author", "pages", "pub_year"]) setField(field, result[field]);
   setField("country", "");
+  setNobel(null);
   $("#lookup-results").replaceChildren();
   form.elements.title.focus();
 
+  if (result.author) lookUpAuthor(result.author);
+  else $("#lookup-status").textContent = "";
+}
+
+async function lookUpAuthor(name) {
   const status = $("#lookup-status");
-  if (!result.author) { status.textContent = ""; return; }
   const token = ++lookupToken;
-  status.textContent = `Looking up where ${result.author} is from…`;
-  let message = `Couldn't find ${result.author}'s country. You can add it yourself.`;
+  status.textContent = `Looking up ${name}…`;
+  let message = `Couldn't find details for ${name}. You can add them yourself.`;
   try {
-    const { country } = await api(`/api/lookup/country?author=${encodeURIComponent(result.author)}`);
+    const { country, nobel } = await api(`/api/lookup/author?author=${encodeURIComponent(name)}`);
     if (token !== lookupToken) return;
-    if (country) {
-      if (!form.elements.country.value) setField("country", country);
-      message = "";
-    }
+    if (country && !form.elements.country.value) setField("country", country);
+    // A tick the user changed while this was loading stays as they left it.
+    if (nobelState === null && nobel !== null) setNobel(nobel);
+    if (country || nobel !== null) message = "";
   } catch (error) {
     if (token !== lookupToken) return;
   }
@@ -337,6 +418,8 @@ function bookFromForm() {
   for (const field of form.elements) {
     if (field.name) book[field.name] = field.value === "" ? null : field.value;
   }
+  book.author_nobel = nobelState;
+  if ($("#no-origin-detail").checked) book.origin_detail = NO_ORIGIN;
   return book;
 }
 
@@ -374,8 +457,10 @@ function prefillDates() {
   const finishedInput = (row) => row.querySelector('[data-field="finished_on"]');
   const open = rows.find((row) => !finishedInput(row).value);
   if (status === "read") {
-    if (open) finishedInput(open).value = today();
-    else if (!rows.length) addReadingRow({ finished_on: today() });
+    if (open) {
+      finishedInput(open).value = today();
+      markDate(finishedInput(open));
+    } else if (!rows.length) addReadingRow({ finished_on: today() });
   }
   if (status === "reading" && !open) addReadingRow({ started_on: today() });
 }
@@ -727,6 +812,12 @@ function wire() {
   $("#lookup-form").addEventListener("submit", runLookup);
   form.addEventListener("submit", saveBook);
   form.elements.status.addEventListener("change", prefillDates);
+  form.elements.category.addEventListener("change", () => fillGenreOptions(form.elements.genre.value));
+  form.elements.genre.addEventListener("change", genreChanged);
+  form.elements.origin.addEventListener("change", originChanged);
+  $("#no-origin-detail").addEventListener("change", (event) => setDetailNone(event.target.checked));
+  form.elements.author.addEventListener("change", authorChanged);
+  form.elements.author_nobel.addEventListener("change", (event) => { nobelState = event.target.checked; });
   $("#delete-book").addEventListener("click", deleteBook);
   $("#add-widget").addEventListener("click", addWidget);
   $("#add-reading").addEventListener("click", () => addReadingRow());

@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 import catalog
 import store
@@ -28,10 +29,27 @@ class BookValidation(unittest.TestCase):
             {"title": "x", "rating": 4.25},
             {"title": "x", "rating": True},
             {"title": "x", "category": "Poetry"},
+            {"title": "x", "genre": "Poetry"},
+            {"title": "x", "genre": "Fantasy", "category": "Non-fiction"},
+            {"title": "x", "language": "Klingon"},
+            {"title": "x", "author_nobel": "maybe"},
             {"title": "x", "origin": "stolen"},
         ):
             with self.assertRaises(store.ValidationError, msg=str(bad)):
                 store.clean_book(bad)
+
+    def test_genre_fills_in_its_category(self):
+        self.assertEqual(store.clean_book({"title": "x", "genre": "Crime"})["category"], "Fiction")
+        self.assertEqual(store.clean_book({"title": "x", "genre": "Science"})["category"], "Non-fiction")
+
+    def test_every_requested_genre_is_offered(self):
+        self.assertEqual(len(store.GENRES["Fiction"]), 13)
+        self.assertEqual(len(store.GENRES["Non-fiction"]), 5)
+        self.assertEqual(len(set(store.ALL_GENRES)), 18)
+
+    def test_nobel_is_yes_no_or_unknown(self):
+        for given, expected in ((True, 1), (1, 1), (False, 0), (0, 0), (None, None)):
+            self.assertEqual(store.clean_book({"title": "x", "author_nobel": given})["author_nobel"], expected)
 
     def test_rating_accepts_one_decimal(self):
         for given, expected in ((4, 4.0), (4.2, 4.2), ("4.2", 4.2), ("4,2", 4.2), (5, 5.0), (1, 1.0)):
@@ -109,10 +127,10 @@ class Stats(unittest.TestCase):
             {"title": "B", "author": "Ann", "status": "read", "pages": 300, "genre": "Fantasy",
              "category": "Fiction", "country": "Spain", "pub_year": 1992, "rating": 2,
              "readings": [{"finished_on": "2026-01-20", "place": "Alicante", "format": "Paper"}]},
-            {"title": "C", "author": "Bo", "status": "read", "genre": "Poetry", "pub_year": 2001,
+            {"title": "C", "author": "Bo", "status": "read", "genre": "Humor", "language": "Spanish", "pub_year": 2001,
              "readings": [{"finished_on": "2026-01-25"}]},
-            {"title": "D", "author": "Bo", "status": "pending", "pages": 900, "genre": "History",
-             "category": "Non-fiction"},
+            {"title": "D", "author": "Bo", "status": "pending", "pages": 900, "genre": "Philosophy",
+             "category": "Non-fiction", "author_nobel": False},
         ):
             store.create_book(self.conn, book)
 
@@ -121,8 +139,8 @@ class Stats(unittest.TestCase):
 
     def test_categories_are_ranked(self):
         result = store.stats(self.conn, "genre", "books", {"status": "read"})
-        self.assertEqual([r["label"] for r in result["rows"]], ["Fantasy", "Poetry"])
-        self.assertEqual(self.values(result), {"Fantasy": 2, "Poetry": 1})
+        self.assertEqual([r["label"] for r in result["rows"]], ["Fantasy", "Humor"])
+        self.assertEqual(self.values(result), {"Fantasy": 2, "Humor": 1})
 
     def test_months_without_books_appear_as_zero(self):
         result = store.stats(self.conn, "finish_month", "books", {})
@@ -153,7 +171,8 @@ class Stats(unittest.TestCase):
 
     def test_new_breakdowns(self):
         self.assertEqual(self.values(store.stats(self.conn, "category", "books", {})),
-                         {"Fiction": 2, "Non-fiction": 1})
+                         {"Fiction": 3, "Non-fiction": 1})
+        self.assertEqual(self.values(store.stats(self.conn, "language", "books", {})), {"Spanish": 1})
         self.assertEqual(self.values(store.stats(self.conn, "origin", "books", {})), {"Gift": 1})
         self.assertEqual(self.values(store.stats(self.conn, "origin_detail", "books", {})), {"Book club": 1})
         self.assertEqual(self.values(store.stats(self.conn, "place", "books", {})), {"Alicante": 2})
@@ -172,9 +191,10 @@ class Stats(unittest.TestCase):
             for metric in store.METRICS:
                 store.stats(self.conn, dimension, metric, {})
 
-    def test_known_country_comes_from_existing_books(self):
-        self.assertEqual(store.known_country(self.conn, "Ann"), "Spain")
-        self.assertIsNone(store.known_country(self.conn, "Bo"))
+    def test_known_author_comes_from_existing_books(self):
+        self.assertEqual(store.known_author(self.conn, "Ann"), {"country": "Spain", "nobel": None})
+        self.assertEqual(store.known_author(self.conn, "Bo"), {"country": None, "nobel": False})
+        self.assertEqual(store.known_author(self.conn, "Nobody"), {"country": None, "nobel": None})
 
     def test_unknown_dimension_is_rejected(self):
         with self.assertRaises(store.ValidationError):
@@ -326,12 +346,128 @@ class MigrationFromVersion2(unittest.TestCase):
         self.assertEqual(store.schema_version(self.conn), store.SCHEMA_VERSION)
 
 
+class MigrationFromVersion3(unittest.TestCase):
+    def setUp(self):
+        self.conn = store.connect(":memory:")
+        self.conn.executescript(
+            store.BOOKS_TABLE.format(name="books") + store.READINGS_TABLE + store.WIDGETS_TABLE + """
+            ALTER TABLE books ADD COLUMN origin_detail TEXT;
+            INSERT INTO books (id, title, genre, category) VALUES
+                (1, 'Same name', 'Science fiction', NULL),
+                (2, 'Renamed', 'Mystery & crime', 'Fiction'),
+                (3, 'Not on the list', 'Poetry', 'Fiction'),
+                (4, 'Wrong side', 'Fantasy', 'Non-fiction'),
+                (5, 'Non-fiction', 'Philosophy', NULL),
+                (6, 'No genre', NULL, 'Fiction');
+            INSERT INTO readings (book_id, finished_on) VALUES (1, '2020-01-01');
+            PRAGMA user_version = 3;
+            """
+        )
+        store.init_db(self.conn)
+
+    def pair(self, book_id):
+        book = store.get_book(self.conn, book_id)
+        return book["genre"], book["category"]
+
+    def test_genres_on_the_list_are_kept_and_fill_the_type(self):
+        self.assertEqual(self.pair(1), ("Science fiction", "Fiction"))
+        self.assertEqual(self.pair(5), ("Philosophy", "Non-fiction"))
+
+    def test_old_names_are_renamed(self):
+        self.assertEqual(self.pair(2), ("Crime", "Fiction"))
+
+    def test_genres_that_do_not_fit_are_cleared_but_the_book_stays(self):
+        self.assertEqual(self.pair(3), (None, "Fiction"))
+        self.assertEqual(self.pair(4), (None, "Non-fiction"))
+        self.assertEqual(store.get_book(self.conn, 3)["title"], "Not on the list")
+        self.assertEqual(self.pair(6), (None, "Fiction"))
+
+    def test_new_fields_start_unknown(self):
+        book = store.get_book(self.conn, 1)
+        self.assertEqual((book["language"], book["author_nobel"]), (None, None))
+        self.assertEqual(len(book["readings"]), 1)
+
+    def test_every_migrated_book_can_be_saved_again(self):
+        for book in store.list_books(self.conn):
+            store.update_book(self.conn, book["id"], book)
+
+    def test_version_is_updated_and_stable(self):
+        self.assertEqual(store.schema_version(self.conn), store.SCHEMA_VERSION)
+        store.init_db(self.conn)
+        self.assertEqual(store.schema_version(self.conn), store.SCHEMA_VERSION)
+
+
+class MigrationFromVersion4(unittest.TestCase):
+    def setUp(self):
+        self.conn = store.connect(":memory:")
+        self.conn.executescript(
+            store.BOOKS_TABLE.format(name="books") + store.READINGS_TABLE + store.WIDGETS_TABLE + """
+            ALTER TABLE books ADD COLUMN origin_detail TEXT;
+            ALTER TABLE books ADD COLUMN language TEXT;
+            ALTER TABLE books ADD COLUMN author_nobel INTEGER;
+            INSERT INTO books (id, title, genre, category, language, author_nobel) VALUES
+                (1, 'A', 'Historical fiction', 'Fiction', 'Spanish', 1),
+                (2, 'B', 'Short stories', 'Fiction', NULL, NULL),
+                (3, 'C', 'Slice of life', 'Fiction', NULL, 0),
+                (4, 'D', 'Popular science', 'Non-fiction', NULL, NULL),
+                (5, 'E', 'Mystery', 'Fiction', NULL, NULL);
+            PRAGMA user_version = 4;
+            """
+        )
+        store.init_db(self.conn)
+
+    def test_genres_are_renamed_and_books_keep_their_details(self):
+        books = {book["id"]: book for book in store.list_books(self.conn)}
+        self.assertEqual([books[i]["genre"] for i in range(1, 6)],
+                         ["History", "Tale", "Heritage", "Scientific dissemination", "Mystery"])
+        self.assertEqual((books[1]["language"], books[1]["author_nobel"]), ("Spanish", 1))
+        self.assertEqual(books[3]["author_nobel"], 0)
+
+    def test_every_migrated_book_can_be_saved_again(self):
+        for book in store.list_books(self.conn):
+            store.update_book(self.conn, book["id"], book)
+
+    def test_version_is_updated(self):
+        self.assertEqual(store.schema_version(self.conn), store.SCHEMA_VERSION)
+
+
+class NoOrigin(unittest.TestCase):
+    def setUp(self):
+        self.conn = make_conn()
+
+    def add(self, **fields):
+        return store.create_book(self.conn, dict(fields, title="x"))
+
+    def values(self, dimension):
+        rows = store.stats(self.conn, dimension, "books", {})["rows"]
+        return {row["label"]: row["value"] for row in rows}
+
+    def test_none_fills_in_the_detail(self):
+        book = self.add(origin="none", origin_detail="Someone")
+        self.assertEqual((book["origin"], book["origin_detail"]), ("none", "none"))
+
+    def test_detail_can_be_none_by_itself(self):
+        book = self.add(origin="gift", origin_detail="none")
+        self.assertEqual((book["origin"], book["origin_detail"]), ("gift", "none"))
+
+    def test_not_set_stays_empty(self):
+        book = self.add()
+        self.assertEqual((book["origin"], book["origin_detail"]), (None, None))
+
+    def test_none_is_left_out_of_charts_and_suggestions(self):
+        self.add(origin="none")
+        self.add(origin="gift", origin_detail="Book club")
+        self.assertEqual(self.values("origin"), {"Gift": 1})
+        self.assertEqual(self.values("origin_detail"), {"Book club": 1})
+        self.assertEqual(store.meta(self.conn)["origin_details"], ["Book club"])
+
+
 class FreshDatabase(unittest.TestCase):
     def test_new_database_is_at_the_current_version(self):
         conn = make_conn()
         self.assertEqual(store.schema_version(conn), store.SCHEMA_VERSION)
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(books)")}
-        self.assertIn("origin_detail", columns)
+        self.assertTrue({"origin_detail", "language", "author_nobel"} <= columns)
 
 
 class Widgets(unittest.TestCase):
@@ -351,33 +487,32 @@ class Widgets(unittest.TestCase):
         self.assertEqual([w["id"] for w in store.list_widgets(conn)], list(reversed(ids)))
 
 
-class GenreGuess(unittest.TestCase):
-    def test_specific_fiction_wins(self):
-        self.assertEqual(catalog.guess_genre(["Fiction", "Science fiction"]), "Science fiction")
-
-    def test_history_in_a_novel_stays_fiction(self):
-        self.assertEqual(catalog.guess_genre(["History", "Fiction"]), "Fiction")
-
-    def test_nonfiction(self):
-        self.assertEqual(catalog.guess_genre(["Spain", "History"]), "History")
-
-    def test_unknown(self):
-        self.assertIsNone(catalog.guess_genre(["Cats"]))
-        self.assertIsNone(catalog.guess_genre(None))
+class CatalogSearch(unittest.TestCase):
+    def test_type_and_genre_are_never_guessed(self):
+        payload = {"docs": [{"title": "Dune", "author_name": ["Frank Herbert"],
+                             "subject": ["Fiction", "Science fiction"]}]}
+        with mock.patch.object(catalog, "_get_json", return_value=payload):
+            result = catalog.search_books("dune")[0]
+        self.assertEqual((result["title"], result["author"]), ("Dune", "Frank Herbert"))
+        self.assertNotIn("genre", result)
+        self.assertNotIn("category", result)
 
 
-class CategoryGuess(unittest.TestCase):
-    def test_fiction_genres(self):
-        for genre in ("Fiction", "Fantasy", "Mystery & crime"):
-            self.assertEqual(catalog.guess_category(genre), "Fiction", genre)
+class NobelCheck(unittest.TestCase):
+    @staticmethod
+    def claim(award, rank="normal"):
+        return {"rank": rank, "mainsnak": {"datavalue": {"value": {"id": award}}}}
 
-    def test_nonfiction_genres(self):
-        for genre in ("History", "Biography & memoir", "Science"):
-            self.assertEqual(catalog.guess_category(genre), "Non-fiction", genre)
+    def test_any_nobel_counts(self):
+        for award in ("Q37922", "Q47170", "Q35637"):
+            self.assertTrue(catalog._has_nobel([self.claim("Q1"), self.claim(award)]), award)
 
-    def test_poetry_drama_and_unknown_stay_blank(self):
-        for genre in ("Poetry", "Drama", None):
-            self.assertIsNone(catalog.guess_category(genre), genre)
+    def test_other_awards_do_not_count(self):
+        self.assertFalse(catalog._has_nobel([self.claim("Q1")]))
+        self.assertFalse(catalog._has_nobel([]))
+
+    def test_deprecated_claims_are_ignored(self):
+        self.assertFalse(catalog._has_nobel([self.claim("Q37922", rank="deprecated")]))
 
 
 class CountryChoice(unittest.TestCase):
