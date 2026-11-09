@@ -1,11 +1,19 @@
 {
+  "permissions": {
+    "ask": [
+      "Bash(git push *)",
+      "Bash(git -C * push *)",
+      "Bash(rtk git push *)",
+      "Bash(rtk bypass git push *)"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/diary_hook.py\" start",
+            "command": "root=\"$(git rev-parse --show-toplevel 2>/dev/null)\" || exit 0; python3 -B \"$root/.claude/hooks/diary_hook.py\" start",
             "timeout": 15
           }
         ]
@@ -16,7 +24,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/diary_hook.py\" stop",
+            "command": "root=\"$(git rev-parse --show-toplevel 2>/dev/null)\" || exit 0; python3 -B \"$root/.claude/hooks/diary_hook.py\" stop",
             "timeout": 15
           }
         ]

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs before every push. A failure here stops the push.
+# Git sends one line per ref: local-ref local-sha remote-ref remote-sha.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+revisions=""
+while read -r local_ref local_sha remote_ref remote_sha; do
+    # An all-zero sha means the ref is being deleted, so nothing is sent.
+    case "$local_sha" in
+        *[!0]*) revisions="$revisions $local_sha" ;;
+    esac
+done
+
+[ -n "$revisions" ] || exit 0
+
+# shellcheck disable=SC2086 # the list of shas is meant to split into arguments
+exec python3 -B scripts/check_private.py --outgoing $revisions

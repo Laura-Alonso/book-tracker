@@ -4,24 +4,20 @@ Updated with the `diary` skill (`/diary`). New sessions load "Pick up here" and 
 
 ## Pick up here
 
-_Last updated: 2026-11-08, branch `develop`._
+_Last updated: 2026-11-09, branch `develop`._
 
 - The app works: library, add a book through catalog search, re-reads with place and format, and a configurable dashboard. Run it with `python3 server.py`, or `python3 server.py --dev` to experiment on a separate database.
 - The project is in a private GitHub repo. `main` is production and `develop` is where work happens. `develop` has the re-reads work and is pushed. `main` is still at the initial commit.
 - **Schema version 3 is not on `main`.** Merge `develop` into `main` only when the user asks. The real library upgrades the next time the app starts from this code, leaving a backup at `data/books.db.v1.bak`. After that, the older `main` code can't open it until `develop` is merged.
-- **Never push without the user's explicit approval for that specific push.** A request to commit is not approval to push.
+- **Never push without the user's explicit approval for that specific push.** A request to commit is not approval to push. Claude Code now also prompts for it, through `permissions.ask` in `.claude/settings.json`. Run the `audit` skill before every push.
+- **Committed to `develop` but not pushed:** the session hook fix, the push permission, the `audit` skill, `.githooks/pre-push` and the `--outgoing` scan. The first real push will be the hook's first live run.
 - Commits are checked automatically for keys and personal information by `.githooks/`, which needs `scripts/setup.sh` once per clone.
 - The local folder was renamed from `book_tracker` to `book-tracker`. Sessions must start from the new folder.
-- The session hooks have only been tested by running them directly, so check they fired when starting the next session.
-- **Next step:** ask the user to add real books, then ask which charts or breakdowns are missing. Settle the country question under Pending before building anything that depends on it.
+- The SessionStart hook fired in a live session on 2026-11-09. The Stop hook has only been tested by running it directly.
+- **Next step:** ask the user to add real books, then ask which charts or breakdowns are missing.
 - Wikidata rate-limits quickly. Avoid bursts of author lookups when testing.
 
 ## Pending
-
-**Open questions**
-
-- [ ] What should "country" mean? It is currently the author's country of citizenship, the only version that can be filled in automatically. The alternative is where the book is set or first published, entered by hand.
-- [ ] Should Claude Code also be set to always ask before `git push`? The rule is written in `CLAUDE.md` and memory, and a permission setting would enforce it. Offered, not yet answered.
 
 **Setup for the user**
 
@@ -44,8 +40,19 @@ _Last updated: 2026-11-08, branch `develop`._
 - The project might be shared one day, so avoid assuming a single reader where that's cheap. No logins or hosting yet.
 - Rating and most relevant phrase are per book, confirmed by the user. Formats are Paper, Ebook and Audiobook, because the user doesn't distinguish paperback from hardcover.
 - Dates, place and format belong to a reading, not the book, so a book can be read many times. In the dashboard, pages count once per finished reading and each reading lands in its own period, while "books" and averages count a book once, so re-reads don't skew them.
+- "Country" means the author's country of citizenship, confirmed by the user. It is also the only version that can be filled in automatically.
+- `git push` always prompts through `permissions.ask` in `.claude/settings.json`, so the push rule is enforced by Claude Code and not only written down.
+- Every push is preceded by the `audit` skill and scanned by `.githooks/pre-push`, because a push sends all outgoing history and messages, while the commit hook only sees what is being committed. The hook also covers pushes made outside Claude.
 
 ## Log
+
+### 2026-11-09: Country meaning and push permission
+
+- The user confirmed "country" stays the author's country of citizenship.
+- Added `permissions.ask` rules for `git push`, including the `git -C` and `rtk` forms. Verified: the settings file parses with the hooks intact and all 79 unit tests pass. A real prompt has not been triggered, because nothing was pushed.
+- Added the `audit` skill and a `CLAUDE.md` rule to run it before every push. It scans tracked files and outgoing commits, then reviews the changes for what a scan can't recognize.
+- Added `.githooks/pre-push`, which runs the new `check_private.py --outgoing` scan on every commit being pushed. Verified: 88 unit tests pass, and in a throwaway clone the hook script, fed the input git gives it, allowed a clean commit and a branch delete and blocked an email that was added and then removed. No real `git push` has triggered it yet.
+- Committed to `develop` at the user's request, along with the session hook fix from 2026-11-08. Not pushed.
 
 ### 2026-11-08: Re-reads and richer book details
 
@@ -55,6 +62,7 @@ _Last updated: 2026-11-08, branch `develop`._
 - Schema version 3, with chained migrations in `init_db` and an automatic backup before they run.
 - Verified: 77 unit tests including both migrations, a trial upgrade from version 1 to 3 on a copy of the real library (book, dates and charts kept), and automated browser checks of the new form and charts on throwaway data. The real library itself has not been upgraded yet.
 - Committed and pushed to `develop` at the user's request, together with the push rule in `CLAUDE.md`.
+- Fixed the session hooks failing after the folder rename: they used the session's project path, which still pointed at the old name. They now find the project themselves. Not committed yet.
 
 ### 2026-11-08: Project setup and GitHub
 

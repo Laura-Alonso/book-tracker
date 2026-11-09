@@ -25,7 +25,7 @@ To add a dashboard breakdown, add one entry to `DIMENSIONS` in `store.py`. Prefe
 ## Working rules
 
 - **Commits:** commit or push only when the user asks.
-- **Pushes:** never push without the user's explicit approval for that specific push. Earlier approval doesn't carry over, and a request to commit is not approval to push.
+- **Pushes:** never push without the user's explicit approval for that specific push. Earlier approval doesn't carry over, and a request to commit is not approval to push. Always run the `audit` skill before every push, and don't push unless it passes.
 - **Branches:** `main` is production and `develop` is development. Work on `develop` and merge to `main` only when the user asks to release. Use `--dev` for manual testing so the real library in `data/books.db` isn't touched.
 - **Dependencies:** stay on the Python standard library and plain JavaScript. Ask before adding anything, and explain why it's worth it.
 - **Direction:** the app may be shared with others one day, so avoid assuming a single reader where that's cheap. Don't build logins or hosting until asked.
@@ -36,7 +36,7 @@ To add a dashboard breakdown, add one entry to `DIMENSIONS` in `store.py`. Prefe
 
 The user cares about this a lot. Never commit keys, personal details, full home-folder paths, `data/` or exports of the library.
 
-The pre-commit hook enforces this, and a block means something needs fixing. Don't use `--no-verify`, and don't add a `private-check: allow` marker or loosen `scripts/check_private.py` without asking the user first. Never print or copy the contents of `.private-patterns` into tracked files.
+The pre-commit and pre-push hooks enforce this, and a block means something needs fixing. Don't use `--no-verify`, and don't add a `private-check: allow` marker or loosen `scripts/check_private.py` without asking the user first. Never print or copy the contents of `.private-patterns` into tracked files.
 
 ## Diary
 

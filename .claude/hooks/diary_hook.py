@@ -9,7 +9,6 @@ turning into a diary update per message. Any problem here exits quietly:
 the diary should never get in the way of a session.
 """
 import json
-import os
 import re
 import subprocess
 import sys
@@ -18,11 +17,9 @@ from pathlib import Path
 
 DIARY = "docs/DIARY.md"
 REMIND_AFTER_SECONDS = 30 * 60
-HOOK_ROOT = Path(__file__).resolve().parents[2]
-
-
-def project_root():
-    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or HOOK_ROOT)
+# Taken from this file's location: a session's project path goes stale if the
+# folder is renamed while the session is open.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def section(text, heading):
@@ -102,7 +99,7 @@ def main():
         payload = json.load(sys.stdin)
     except ValueError:
         payload = {}
-    root = project_root()
+    root = PROJECT_ROOT
     event = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
         if event == "start":
