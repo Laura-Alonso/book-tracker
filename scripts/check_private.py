@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Stop keys and personal information from entering git.
 
-Runs from .githooks before every commit, and in CI on every push.
+Runs from .githooks before every commit and push, and in CI on every push.
 
-  check_private.py              scan staged files and the commit identity
-  check_private.py --all        scan every tracked file
-  check_private.py --files A B  scan files on disk
-  check_private.py --message F  scan a commit message
+  check_private.py                 scan staged files and the commit identity
+  check_private.py --all           scan every tracked file
+  check_private.py --files A B     scan files on disk
+  check_private.py --message F     scan a commit message
+  check_private.py --outgoing R S  scan commits in R, S that no remote has yet
 
 Findings show the file, line and kind of problem, never the value itself, so
 a secret doesn't get copied into terminal logs. Exact personal values (name,
@@ -172,14 +173,16 @@ def _names(output):
     return [name for name in output.decode("utf-8", "replace").split("\0") if name]
 
 
-def _scan_index(paths, rules):
+def _scan_index(paths, rules, commit=""):
+    """Scan these paths as stored in a commit, or in the index when none is given."""
     findings = []
     for path in paths:
+        label = "{}:{}".format(commit[:7], path) if commit else path
         reason = blocked_path(path)
         if reason:
-            findings.append(Finding(path, 0, reason))
+            findings.append(Finding(label, 0, reason))
             continue
-        findings += scan_blob(path, _git("show", ":" + path), rules)
+        findings += scan_blob(label, _git("show", commit + ":" + path), rules)
     return findings
 
 
@@ -189,6 +192,21 @@ def scan_staged(rules):
     for variable, label in (("GIT_AUTHOR_IDENT", "commit author"), ("GIT_COMMITTER_IDENT", "committer")):
         ident = _git("var", variable).decode("utf-8", "replace").strip().rsplit(" ", 2)[0]
         findings += scan_text("(" + label + ")", ident, rules)
+    return findings
+
+
+def scan_outgoing(revisions, rules):
+    """Scan each commit a push would send, so history is covered as well as the tip."""
+    listing = _git("rev-list", *revisions, "--not", "--remotes")
+    findings = []
+    for commit in listing.decode("ascii").split():
+        details = _git("show", "-s", "--format=%an <%ae>%n%cn <%ce>%n%B", commit)
+        findings += scan_blob("(commit {})".format(commit[:7]), details, rules)
+        changed = _git(
+            "diff-tree", "--root", "--no-commit-id", "-m", "-r", "--name-only",
+            "--diff-filter=ACMRT", "-z", commit,
+        )
+        findings += _scan_index(sorted(set(_names(changed))), rules, commit)
     return findings
 
 
@@ -209,8 +227,8 @@ def scan_message(path, rules):
     return scan_text("(commit message)", kept, rules)
 
 
-def report(findings):
-    print("\nBLOCKED: possible private information found. Nothing was committed.\n", file=sys.stderr)
+def report(findings, action="committed"):
+    print("\nBLOCKED: possible private information found. Nothing was {}.\n".format(action), file=sys.stderr)
     for finding in findings:
         where = finding.path if finding.line == 0 else "{}:{}".format(finding.path, finding.line)
         print("  {}  {}".format(where, finding.rule), file=sys.stderr)
@@ -227,6 +245,7 @@ def main(argv=None):
     mode.add_argument("--all", action="store_true", help="scan every tracked file")
     mode.add_argument("--files", nargs="+", help="scan these files on disk")
     mode.add_argument("--message", help="scan a commit message file")
+    mode.add_argument("--outgoing", nargs="+", help="scan commits in these revisions that no remote has")
     args = parser.parse_args(argv)
 
     rules = list(RULES)
@@ -246,11 +265,13 @@ def main(argv=None):
         findings = scan_files(args.files, rules)
     elif args.message:
         findings = scan_message(args.message, rules)
+    elif args.outgoing:
+        findings = scan_outgoing(args.outgoing, rules)
     else:
         findings = scan_staged(rules)
 
     if findings:
-        report(findings)
+        report(findings, "pushed" if args.outgoing else "committed")
         return 1
     return 0
 

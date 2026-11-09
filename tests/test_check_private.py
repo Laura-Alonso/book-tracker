@@ -1,7 +1,12 @@
 """Fake secrets are split into pieces so this file passes its own scanner."""
 import importlib.util
+import os
+import stat
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("check_private", str(ROOT / "scripts" / "check_private.py"))
@@ -97,6 +102,86 @@ class BlockedFiles(unittest.TestCase):
 class BinaryFiles(unittest.TestCase):
     def test_binary_content_is_skipped(self):
         self.assertEqual(check_private.scan_blob("x.png", b"\x89PNG\0AKIA", check_private.RULES), [])
+
+
+class OutgoingCommits(unittest.TestCase):
+    PRIVATE_EMAIL = "person" + "@somewhere.test"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name)
+        # Inside the pre-commit hook these point at the real repo.
+        patched = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        for patcher in (mock.patch.dict(os.environ, patched, clear=True),
+                        mock.patch.object(check_private, "ROOT", self.repo)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.git("init", "-q")
+        self.commit("readme.txt", "hello\n")
+        self.mark_pushed()
+
+    def git(self, *args):
+        identity = ("-c", "user.name=Test", "-c", "user.email=test@example.com")
+        subprocess.run(("git",) + identity + args, cwd=str(self.repo), check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def commit(self, path, text, message="change", *extra):
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        self.git("add", "-f", path)
+        self.git("commit", "-q", "-m", message, *extra)
+
+    def mark_pushed(self):
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def scan(self):
+        return check_private.scan_outgoing(["HEAD"], check_private.RULES)
+
+    def test_clean_commit_passes(self):
+        self.commit("notes.txt", "nothing private\n")
+        self.assertEqual(self.scan(), [])
+
+    def test_nothing_to_send_passes(self):
+        self.assertEqual(self.scan(), [])
+
+    def test_value_in_a_file_is_found_with_its_location(self):
+        self.commit("notes.txt", "first\n" + self.PRIVATE_EMAIL + "\n")
+        finding = self.scan()[0]
+        self.assertTrue(finding.path.endswith(":notes.txt"))
+        self.assertEqual((finding.line, finding.rule), (2, "email address"))
+
+    def test_value_removed_by_a_later_commit_is_still_found(self):
+        self.commit("notes.txt", self.PRIVATE_EMAIL + "\n")
+        self.commit("notes.txt", "clean now\n")
+        self.assertEqual([finding.rule for finding in self.scan()], ["email address"])
+
+    def test_value_in_a_commit_message_is_found(self):
+        self.commit("notes.txt", "fine\n", "ask " + self.PRIVATE_EMAIL)
+        self.assertEqual([finding.rule for finding in self.scan()], ["email address"])
+
+    def test_private_commit_author_is_found(self):
+        self.commit("notes.txt", "fine\n", "change", "--author=Someone <" + self.PRIVATE_EMAIL + ">")
+        self.assertEqual([finding.rule for finding in self.scan()], ["email address"])
+
+    def test_blocked_file_added_then_deleted_is_found(self):
+        self.commit("data/books.db", "library\n")
+        self.git("rm", "-q", "data/books.db")
+        self.git("commit", "-q", "-m", "remove")
+        self.assertEqual([finding.line for finding in self.scan()], [0])
+
+    def test_commits_already_on_a_remote_are_skipped(self):
+        self.commit("notes.txt", self.PRIVATE_EMAIL + "\n")
+        self.mark_pushed()
+        self.assertEqual(self.scan(), [])
+
+
+class PrePushHook(unittest.TestCase):
+    def test_hook_is_executable_and_uses_the_scan(self):
+        hook = ROOT / ".githooks" / "pre-push"
+        self.assertTrue(hook.stat().st_mode & stat.S_IXUSR)
+        self.assertIn("--outgoing", hook.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

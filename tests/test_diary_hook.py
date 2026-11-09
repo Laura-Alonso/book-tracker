@@ -8,6 +8,15 @@ diary_hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(diary_hook)
 
 
+class ProjectLocation(unittest.TestCase):
+    def test_root_comes_from_the_hook_file(self):
+        self.assertEqual(diary_hook.PROJECT_ROOT, ROOT)
+
+    def test_settings_do_not_depend_on_the_session_project_path(self):
+        settings = (ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")
+        self.assertNotIn("CLAUDE_PROJECT_DIR", settings)
+
+
 class Sections(unittest.TestCase):
     TEXT = "# Title\n\n## Pick up here\n\nDo this.\n\n### Detail\nMore.\n\n## Pending\n\n- [ ] Item\n"
 
