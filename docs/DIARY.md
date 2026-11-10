@@ -4,20 +4,22 @@ Updated with the `diary` skill (`/diary`). New sessions load "Pick up here" and 
 
 ## Pick up here
 
-_Last updated: 2026-11-09, branch `develop`._
+_Last updated: 2026-11-10, branch `develop`._
 
-- The app works: library, catalog search, re-reads, a configurable dashboard, and now Kobo sync. `python3 server.py` opens the real library, and `python3 server.py --dev` a practice one. `--dev` only picks the database: the code that runs is whatever branch is checked out.
-- `main`, local and on GitHub, is at `f87ec9d` with the same code as `develop` at `b7f68cb`. Merge to `main` only when the user asks.
-- **On `develop`, not yet on `main`:** Kobo sync (`kobo.py`, the Sync Kobo dialog), the To review mark, catalog search for books to review, and schema version 6.
-- The user tested a fresh Kobo import in `--dev` and confirmed it works, including the search on To review books.
-- **Next step:** merge to `main` when the user asks, then ask what comes next.
-- The dev library was emptied before that test, with a copy in `data/dev.db.before-reimport.bak`. The real library is still at schema 5 with `data/books.db.v3.bak` as its backup, and upgrades to 6 the next time it starts on this code. A server started before a Python change must be restarted.
+- **Next step:** rework the comparison charts, Compare two years and Compare two values. The user doesn't like them yet, so start by asking what to change before building anything. The code is `compareChart`, `compareRows` and `compareTable` in `static/app.js`, the `.cmp-*` styles, and `compare_years` and `compare_values` in `store.py`.
+- Everything up to the map, the current-year default and the comparison charts (schema 7) is committed, merged to `main` and pushed, at the user's request on 2026-11-10. `main` and `develop` match.
+- The real library is at schema 7, with backups `data/books.db.v*.bak`. The dev library is at 6 and upgrades when started with `--dev`. Restart any server after a Python change.
+- Books imported from the Kobo have no finish dates, so the dashboard's current-year default leaves them out until dates are added, or with Any year.
 - **Never push without explicit approval for that specific push**, and run the `audit` skill before every push. No Claude attribution in commits or pull requests.
-- The commit and push hooks in `.githooks/` need `scripts/setup.sh` once per clone.
-- Page behavior can be tested with Google Chrome: `--headless=new --virtual-time-budget=60000 --dump-dom`, against a throwaway server with a test script added to a temporary copy of `static/`. Safari automation is off.
+- Charts must be checked in a browser: use headless Google Chrome (`--headless=new --virtual-time-budget=… --dump-dom` or `--screenshot`) against a throwaway server and database. Hide `.widgets.loading` opacity in screenshot copies, or they look faded. Safari automation is off.
+- Run the dataviz palette validator with `python3`, since there is no Node.
 - Wikidata rate-limits quickly. Avoid bursts of author lookups when testing.
 
 ## Pending
+
+**Open questions**
+
+- [ ] What should the comparison charts look like instead? The user dislikes the current ones, but hasn't said why yet.
 
 **Setup for the user**
 
@@ -46,15 +48,36 @@ _Last updated: 2026-11-09, branch `develop`._
 - Type and genre are never guessed from the catalog, at the user's request. The user always chooses them.
 - `none` in `origin` or `origin_detail` means the user answered "none", while NULL means not answered and is highlighted in the form. Choosing none for `origin` forces it on `origin_detail`. Charts and suggestions leave it out.
 - Kobo sync reads only title and status, over USB, and never writes to the device. The user chose information only, with no ebook files. Changes are previewed and confirmed. Status moving backward, Abandoned books, repeated titles and books not downloaded are shown but left unticked.
+- The author's country chart is always a world map, at the user's request, with a Country/Continent switch that saves the chart's level. Map outlines come from one static file built from public-domain Natural Earth data, which the user approved. There is no map library.
+- Continents are computed in SQL through a `continent()` function registered in `store.connect`, so averages like rating are per book, not per country. Spellings of one country, like Spain and España, share a shape on the map.
+- Charts have a type, saved in `widgets.kind` with `widgets.options` as JSON: a breakdown, two years compared on any breakdown, or two values of one breakdown compared on every measure. These are the user's choices. In a two-value comparison each measure has its own scale, as small multiples, because the measures differ in unit.
+- Compared series are blue and orange, drawn as outlined bars with a faint tint and values written in the series color, as the user asked. Text uses darker shades: at least 5.2:1 in light mode and 6.3:1 in dark. The dashboard opens filtered to the current year.
 - `needs_review` marks books imported from the Kobo. It is cleared only by saving the edit form, so a quick status change in the list keeps it.
 - `author_nobel` is unknown (NULL) until the author is looked up, which is different from 0 (no prize). Any Nobel counts, not only Literature, and the user can correct the checkbox.
 
 ## Log
 
+### 2026-11-10: Map zoom, current-year default and comparison charts
+
+- Map: zoom in and out buttons, Reset, and dragging to move around once zoomed, up to 8×. Each chart remembers its view while the page is open.
+- The dashboard's year filter starts on the current year, which is always offered even with no books finished in it yet.
+- New chart types, chosen in the chart's Edit panel: Compare two years, for any breakdown, plus a new "Month of the year" breakdown so years line up by month. Compare two values, for breakdowns like genre, type or country, across every measure. New `/api/compare/years` and `/api/compare/values`. Schema version 7.
+- Verified: 147 unit tests, and in headless Chrome: zoom, drag, Reset and the button limits, the year default and Any year, both comparison charts, changing a chart's type from the editor, and light and dark screenshots checked by eye.
+- The user saw the comparison charts and doesn't like them yet, and will rework them next session. They asked for everything to be committed, merged to `main` and pushed anyway.
+
+### 2026-11-10: World map of books by country
+
+- Added `static/world.json` (175 countries, Equal Earth projection, about 133 KB), its build script, and `places.py`. Small countries without an outline at this scale still get a continent, and are listed under the map.
+- The country chart draws as a map with five blue steps. Light and dark steps passed the palette validator in ordinal mode, after the light end moved to a darker step. Countries without books are gray, and names the map can't place are listed below it.
+- Fixed a class clash: empty date fields and the map's No data swatch both used `empty`, which the library's empty state also styles. They are now `unset` and `no-data`.
+- Verified: 133 unit tests, and headless Chrome screenshots in light and dark mode with made-up data, checked by eye, with no script errors.
+- At the user's request, more books always means a more saturated blue, in dark mode too. The dark steps were changed and passed the validator. Hover tips, screen-reader labels and the table show each area's share of the total for counts and sums, but not for averages. The total is all books with a country, including ones off the map. Checked in headless Chrome.
+
 ### 2026-11-09: Kobo sync and To review mark
 
 - Added a Sync Kobo button with a preview of new books and status changes, matching titles without regard to accents, capitals or spacing.
 - Imported books get a To review badge and tab. Schema version 6.
+- The user tested a fresh import in `--dev`, then it was committed, merged to `main` (`41f7771`) and pushed, after the `audit` skill passed.
 - Opening a book still to review now searches the catalog for its title, and typing a title in the form searches too. Picking a result on an existing book keeps its title, so the Kobo sync still recognizes it, and saves its cover.
 - Verified in headless Chrome on a temporary copy of the dev library with the real catalog, for 4 books: the search runs on opening and clicking a result fills the fields. Sync Kobo itself was used by the user, not driven by a test. The user still reported empty fields, so a prompt to click the matching book was added. Whether that resolves it is not known yet.
 - Kobo status maps 0 to pending, 1 to reading and 2 to read. Imported books have no reading dates, so they stay out of the charts by month until dates are added.

@@ -1,9 +1,13 @@
 """SQLite storage, validation and dashboard statistics."""
+import json
+import re
 import shutil
 import sqlite3
 import unicodedata
 from collections import Counter, namedtuple
 from datetime import date
+
+import places
 
 STATUSES = ("pending", "reading", "read", "abandoned")
 GENRES = {
@@ -27,7 +31,7 @@ NO_ORIGIN = "none"
 ORIGINS = ("gift", "recommendation", NO_ORIGIN)
 FORMATS = ("Paper", "Ebook", "Audiobook")
 MAX_READINGS = 100
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 BOOK_COLUMNS = (
     "title", "author", "status", "pages", "category", "genre", "language",
@@ -158,6 +162,16 @@ PRAGMA user_version = 6;
 COMMIT;
 """
 
+# Charts gained types: a plain breakdown, two years compared, or two values
+# compared. options holds the years or values as JSON.
+MIGRATE_6_TO_7 = """
+BEGIN;
+ALTER TABLE widgets ADD COLUMN kind TEXT NOT NULL DEFAULT 'chart';
+ALTER TABLE widgets ADD COLUMN options TEXT NOT NULL DEFAULT '{}';
+PRAGMA user_version = 7;
+COMMIT;
+"""
+
 DEFAULT_WIDGETS = (
     ("finish_month", "pages"),
     ("finish_year", "books"),
@@ -181,7 +195,8 @@ class NotFound(LookupError):
 # To add a new breakdown, add one entry to DIMENSIONS (and a column to the
 # books table if it needs new data). The dashboard picks it up automatically.
 #
-# kind: "category" draws ranked bars, "ordered" draws columns along an axis.
+# kind: "category" draws ranked bars, "ordered" draws columns along an axis,
+#       "map" draws the world map, shaded by value (keys must be place names).
 # step: for ordered dimensions, the spacing used to show empty periods as
 #       zeros ("month" for YYYY-MM keys, otherwise an integer).
 #
@@ -220,7 +235,8 @@ DIMENSIONS = {
     "genre": Dimension("Genre", "genre", "category", None, str),
     "language": Dimension("Language", "language", "category", None, str),
     "author": Dimension("Author", "author", "category", None, str),
-    "country": Dimension("Author's country", "country", "category", None, str),
+    "country": Dimension("Author's country", "country", "map", None, str),
+    "continent": Dimension("Author's continent", "continent(country)", "map", None, str),
     "status": Dimension("Status", "status", "category", None, _capitalized),
     "origin": Dimension("Gift or recommendation", "NULLIF(origin, 'none')", "category", None, _capitalized),
     "origin_detail": Dimension(
@@ -236,6 +252,10 @@ DIMENSIONS = {
     "finish_month": Dimension(
         "Month finished", "substr(finished_on, 1, 7)", "ordered", "month",
         _month_label,
+    ),
+    "finish_month_of_year": Dimension(
+        "Month of the year", "CAST(substr(finished_on, 6, 2) AS INTEGER)", "ordered", 1,
+        lambda key: MONTHS[key - 1],
     ),
     "finish_year": Dimension(
         "Year finished", "CAST(substr(finished_on, 1, 4) AS INTEGER)",
@@ -282,6 +302,8 @@ def connect(path):
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # Lets dashboard queries group countries into continents.
+    conn.create_function("continent", 1, places.continent_of, deterministic=True)
     return conn
 
 
@@ -331,6 +353,9 @@ def init_db(conn):
         version = 5
     if version == 5:
         conn.executescript(MIGRATE_5_TO_6)
+        version = 6
+    if version == 6:
+        conn.executescript(MIGRATE_6_TO_7)
 
 
 def backup_if_upgrading(path):
@@ -661,45 +686,83 @@ def kobo_apply(conn, data):
 
 # --- Widgets --------------------------------------------------------------
 
+WIDGET_KINDS = ("chart", "years", "values")
+COMPARABLE_KINDS = ("category", "map")
+
+
+def _two_years(years):
+    if not (isinstance(years, list) and len(years) == 2
+            and all(isinstance(year, str) and re.fullmatch(r"\d{4}", year) for year in years)):
+        raise ValidationError("Choose two years to compare")
+    return years
+
+
+def _two_values(dimension, values):
+    if DIMENSIONS[dimension].kind not in COMPARABLE_KINDS:
+        raise ValidationError("Two values can be compared for a breakdown like genre or country")
+    if not (isinstance(values, list) and len(values) == 2
+            and all(isinstance(value, str) and value.strip() for value in values)):
+        raise ValidationError("Choose two values to compare")
+    return [value.strip() for value in values]
+
+
 def _check_widget(data):
     if not isinstance(data, dict):
         raise ValidationError("Expected a widget object")
+    kind = data.get("kind") or "chart"
     dimension, metric = data.get("dimension"), data.get("metric")
+    if kind not in WIDGET_KINDS:
+        raise ValidationError("Unknown chart type: {}".format(kind))
     if dimension not in DIMENSIONS:
         raise ValidationError("Unknown dimension: {}".format(dimension))
     if metric not in METRICS:
         raise ValidationError("Unknown metric: {}".format(metric))
-    return dimension, metric
+    options = data.get("options") or {}
+    if not isinstance(options, dict):
+        raise ValidationError("Chart options must be an object")
+    if kind == "years":
+        options = {"years": _two_years(options.get("years"))}
+    elif kind == "values":
+        options = {"values": _two_values(dimension, options.get("values"))}
+    else:
+        options = {}
+    return kind, dimension, metric, json.dumps(options)
+
+
+def _widget(row):
+    widget = dict(row)
+    widget["options"] = json.loads(widget["options"] or "{}")
+    return widget
 
 
 def list_widgets(conn):
     rows = conn.execute("SELECT * FROM widgets ORDER BY position, id")
-    return [dict(row) for row in rows]
+    return [_widget(row) for row in rows]
 
 
 def create_widget(conn, data):
-    dimension, metric = _check_widget(data)
+    kind, dimension, metric, options = _check_widget(data)
     position = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM widgets").fetchone()[0]
     cursor = conn.execute(
-        "INSERT INTO widgets (dimension, metric, position) VALUES (?, ?, ?)",
-        (dimension, metric, position),
+        "INSERT INTO widgets (kind, dimension, metric, options, position) VALUES (?, ?, ?, ?, ?)",
+        (kind, dimension, metric, options, position),
     )
     conn.commit()
     row = conn.execute("SELECT * FROM widgets WHERE id = ?", (cursor.lastrowid,)).fetchone()
-    return dict(row)
+    return _widget(row)
 
 
 def update_widget(conn, widget_id, data):
-    dimension, metric = _check_widget(data)
+    kind, dimension, metric, options = _check_widget(data)
     cursor = conn.execute(
-        "UPDATE widgets SET dimension = ?, metric = ? WHERE id = ?",
-        (dimension, metric, widget_id),
+        "UPDATE widgets SET kind = ?, dimension = ?, metric = ?, options = ? WHERE id = ?",
+        (kind, dimension, metric, options, widget_id),
     )
     conn.commit()
     if cursor.rowcount == 0:
         raise NotFound("Chart not found")
     row = conn.execute("SELECT * FROM widgets WHERE id = ?", (widget_id,)).fetchone()
-    return dict(row)
+    return _widget(row)
 
 
 def delete_widget(conn, widget_id):
@@ -795,7 +858,7 @@ def stats(conn, dimension, metric, filters):
 
     empty = 0 if met.additive else None
     rows = [{"key": k, "label": dim.format(k), "value": values.get(k, empty)} for k in keys]
-    if dim.kind == "category":
+    if dim.kind in ("category", "map"):
         rows.sort(key=lambda row: (-row["value"], row["label"].lower()))
 
     return {
@@ -808,8 +871,12 @@ def stats(conn, dimension, metric, filters):
     }
 
 
-def summary(conn, filters):
+def summary(conn, filters, extra=None):
+    """Totals for the filtered books. extra is one more (sql, params) condition."""
     where, params = _filter_clause(filters)
+    if extra:
+        where += " AND " + extra[0]
+        params = params + list(extra[1])
     row = conn.execute(
         SLICE + """
         SELECT COUNT(*) AS books, COALESCE(SUM(reads), 0) AS reads,
@@ -826,6 +893,49 @@ def summary(conn, filters):
     return dict(row)
 
 
+def compare_years(conn, dimension, metric, years, filters):
+    """One metric by a breakdown, for two years side by side. The year filter is replaced."""
+    years = _two_years(list(years))
+    others = {key: value for key, value in filters.items() if key != "year"}
+    results = [stats(conn, dimension, metric, dict(others, year=year)) for year in years]
+    found = [{row["key"]: row["value"] for row in result["rows"]} for result in results]
+    dim = DIMENSIONS[dimension]
+    keys = set(found[0]) | set(found[1])
+    if dim.kind == "ordered" and keys:
+        keys = _all_keys(dim.step, list(keys))
+    else:
+        total = lambda key: sum(values.get(key) or 0 for values in found)
+        keys = sorted(keys, key=lambda key: (-total(key), str(dim.format(key)).lower()))
+    # A count or sum with nothing in it is zero. An average with nothing in it stays empty.
+    empty = 0 if METRICS[metric].additive else None
+    return {
+        "kind": "years",
+        "dimension": dimension,
+        "metric": metric,
+        "ordered": dim.kind == "ordered",
+        "series": years,
+        "rows": [{"key": key, "label": dim.format(key), "values": [values.get(key, empty) for values in found]}
+                 for key in keys],
+    }
+
+
+def compare_values(conn, dimension, values, filters):
+    """Every metric for two values of one breakdown, like Fiction and Non-fiction."""
+    if dimension not in DIMENSIONS:
+        raise ValidationError("Unknown dimension: {}".format(dimension))
+    values = _two_values(dimension, list(values))
+    dim = DIMENSIONS[dimension]
+    # dim.sql comes from the fixed table above, never from the request.
+    totals = [summary(conn, filters, ("({}) = ?".format(dim.sql), [value])) for value in values]
+    return {
+        "kind": "values",
+        "dimension": dimension,
+        "series": [dim.format(value) for value in values],
+        "metrics": [{"id": key, "label": metric.label, "values": [total[key] for total in totals]}
+                    for key, metric in METRICS.items()],
+    }
+
+
 def meta(conn):
     def distinct(sql):
         return [row[0] for row in conn.execute(sql)]
@@ -836,7 +946,7 @@ def meta(conn):
         "formats": list(FORMATS),
         "genre_options": {name: list(genres) for name, genres in GENRES.items()},
         "languages": list(LANGUAGES),
-        "dimensions": [{"id": k, "label": d.label} for k, d in DIMENSIONS.items()],
+        "dimensions": [{"id": k, "label": d.label, "kind": d.kind} for k, d in DIMENSIONS.items()],
         "metrics": [{"id": k, "label": m.label} for k, m in METRICS.items()],
         "genres": distinct("SELECT DISTINCT genre FROM books WHERE genre IS NOT NULL ORDER BY genre"),
         "countries": distinct("SELECT DISTINCT country FROM books WHERE country IS NOT NULL ORDER BY country"),

@@ -12,6 +12,17 @@
   --wash: rgba(11, 11, 11, 0.05);
   --series-1: #2a78d6;
   --critical: #d03b3b;
+  /* Sequential blue for the map, light (little) to dark (a lot). */
+  --map-0: #86b6ef;
+  --map-1: #5598e7;
+  --map-2: #2a78d6;
+  --map-3: #1c5cab;
+  --map-4: #0d366b;
+  /* Two compared series: bar colors, and darker text colors that stay readable. */
+  --cmp-0: #2a78d6;
+  --cmp-1: #eb6834;
+  --cmp-0-text: #256abf;
+  --cmp-1-text: #b34a1c;
   --empty-bg: #fff3d1;
   --empty-line: #c98a00;
   --tip-bg: #0b0b0b;
@@ -33,6 +44,16 @@
     --wash: rgba(255, 255, 255, 0.07);
     --series-1: #3987e5;
     --critical: #e66767;
+    /* As in light mode, a lot is the most saturated blue, chosen by the user. */
+    --map-0: #cde2fb;
+    --map-1: #9ec5f4;
+    --map-2: #6da7ec;
+    --map-3: #3987e5;
+    --map-4: #256abf;
+    --cmp-0: #3987e5;
+    --cmp-1: #d95926;
+    --cmp-0-text: #6da7ec;
+    --cmp-1-text: #f07a48;
     --empty-bg: rgba(224, 169, 59, 0.18);
     --empty-line: #e0a93b;
     --tip-bg: #f0efec;
@@ -154,6 +175,44 @@ main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 60px; }
 .card-note { margin: 8px 0 0; color: var(--muted); font-size: 12.5px; }
 .chart-empty { padding: 40px 0; text-align: center; color: var(--muted); font-size: 14px; }
 
+.map-chart .map { display: block; width: 100%; height: auto; }
+.map-area { stroke: var(--surface); stroke-width: 0.6; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.map-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.map-zoom { display: flex; gap: 2px; }
+.map-zoom button { font-size: 14px; min-width: 30px; }
+.map.zoomed { cursor: grab; touch-action: none; }
+.map.zoomed:active { cursor: grabbing; }
+.cmp-legend { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 10px; font-size: 13px; font-weight: 600; }
+.cmp-key { display: inline-flex; align-items: center; gap: 6px; }
+.cmp-key.cmp-0, .cmp-value.cmp-0 { color: var(--cmp-0-text); }
+.cmp-key.cmp-1, .cmp-value.cmp-1 { color: var(--cmp-1-text); }
+.cmp-swatch { display: inline-block; width: 14px; height: 10px; border-radius: 2px; border: 1.5px solid; }
+/* One grid for all rows, so labels take only the room the longest needs and bars line up. */
+.cmp-rows { display: grid; grid-template-columns: fit-content(35%) minmax(0, 1fr); gap: 8px 12px; align-items: center; }
+.cmp-row { display: contents; }
+.cmp-label { color: var(--ink-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-pair { display: grid; gap: 3px; }
+.cmp-line { display: flex; align-items: center; gap: 6px; min-height: 14px; border-radius: 3px; }
+.cmp-line:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+.cmp-bar { height: 12px; border: 1.5px solid; border-radius: 0 4px 4px 0; }
+.cmp-bar.cmp-0, .cmp-swatch.cmp-0 { border-color: var(--cmp-0); background: color-mix(in srgb, var(--cmp-0) 16%, transparent); }
+.cmp-bar.cmp-1, .cmp-swatch.cmp-1 { border-color: var(--cmp-1); background: color-mix(in srgb, var(--cmp-1) 16%, transparent); }
+.cmp-value { font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.map-area.no-data, .map-swatch.no-data { fill: var(--grid); background: var(--grid); }
+.map-area.step-0, .map-swatch.step-0 { fill: var(--map-0); background: var(--map-0); }
+.map-area.step-1, .map-swatch.step-1 { fill: var(--map-1); background: var(--map-1); }
+.map-area.step-2, .map-swatch.step-2 { fill: var(--map-2); background: var(--map-2); }
+.map-area.step-3, .map-swatch.step-3 { fill: var(--map-3); background: var(--map-3); }
+.map-area.step-4, .map-swatch.step-4 { fill: var(--map-4); background: var(--map-4); }
+.map-area:hover, .map-group:hover .map-area,
+.map-area:focus-visible, .map-group:focus-visible .map-area { stroke: var(--ink); stroke-width: 1.2; }
+.map-area:focus, .map-group:focus { outline: none; }
+.map-controls { display: flex; gap: 4px; }
+.map-controls button { font-size: 13px; }
+.map-controls button[aria-pressed="true"] { background: var(--wash); color: var(--ink); font-weight: 600; }
+.map-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 8px; color: var(--muted); font-size: 12.5px; }
+.map-swatch { display: inline-block; width: 22px; height: 10px; border-radius: 2px; }
+.map-legend-gap { margin-left: 12px; }
 .column-chart { display: block; width: 100%; }
 .column-chart text { fill: var(--axis-text); font-size: 12px; font-variant-numeric: tabular-nums; }
 .column-chart text.peak { fill: var(--ink); font-weight: 600; }
@@ -197,6 +256,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 60px; }
   font-size: 13px;
 }
 .tip strong { display: block; color: var(--tip-ink); font-size: 15px; }
+.tip-share { display: block; color: var(--tip-ink-2); font-size: 12.5px; }
 
 .toast {
   position: fixed;
@@ -262,7 +322,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
 /* Fields with nothing in them. The placeholder is a single space, so it stays invisible. */
 .book-form input:placeholder-shown:not(:disabled),
 .book-form textarea:placeholder-shown,
-.book-form input.empty,
+.book-form input.unset,
 .book-form select:has(option[value=""]:checked) {
   background: var(--empty-bg);
   border-color: var(--empty-line);
