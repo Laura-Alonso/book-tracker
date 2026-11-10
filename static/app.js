@@ -6,7 +6,9 @@ const state = {
   widgets: [],
   stats: new Map(),
   summary: null,
-  filters: { status: "read", year: "", category: "", genre: "", country: "" },
+  // The dashboard opens on the current year.
+  filters: { status: "read", year: String(new Date().getFullYear()), category: "", genre: "", country: "" },
+  mapViews: new Map(),
   libStatus: "all",
   libQuery: "",
   libSort: "added",
@@ -340,7 +342,7 @@ function titleChanged() {
 
 // CSS can spot every other empty field by itself, but not an empty date.
 function markDate(input) {
-  input.classList.toggle("empty", !input.value);
+  input.classList.toggle("unset", !input.value);
 }
 
 function addReadingRow(reading = {}) {
@@ -581,7 +583,7 @@ function fillSelect(id, key, options, allLabel) {
 function fillFilterOptions() {
   const asOptions = (values) => values.map((value) => ({ value, label: value }));
   const statuses = state.meta.statuses.map((value) => ({ value, label: capitalize(value) }));
-  fillSelect("#f-year", "year", asOptions(state.meta.years), "Any year");
+  fillSelect("#f-year", "year", asOptions(yearChoices()), "Any year");
   fillSelect("#f-status", "status", statuses, "All statuses");
   fillSelect("#f-category", "category", asOptions(state.meta.categories), "All types");
   fillSelect("#f-genre", "genre", asOptions(state.meta.genres), "All genres");
@@ -609,12 +611,7 @@ async function loadDashboard() {
     const filters = filterQuery();
     const [summary, ...results] = await Promise.all([
       api(`/api/summary?${filters}`),
-      ...widgets.map((widget) => {
-        const params = new URLSearchParams(filters);
-        params.set("dimension", widget.dimension);
-        params.set("metric", widget.metric);
-        return api(`/api/stats?${params}`);
-      }),
+      ...widgets.map((widget) => widgetRequest(widget, filters)),
     ]);
     if (sequence !== loadSequence) return;
     state.widgets = widgets;
@@ -655,18 +652,50 @@ function kpi(label, value) {
 
 const labelOf = (list, id) => list.find((item) => item.id === id).label;
 
-function widgetTitle(widget) {
+const CHART_KINDS = [
+  { id: "chart", label: "Breakdown" },
+  { id: "years", label: "Compare two years" },
+  { id: "values", label: "Compare two values" },
+];
+const COMPARABLE_KINDS = ["category", "map"];
+const isComparison = (widget) => widget.kind === "years" || widget.kind === "values";
+
+function yearChoices() {
+  const current = String(new Date().getFullYear());
+  return [...new Set([current, ...state.meta.years])].sort().reverse();
+}
+
+function widgetRequest(widget, filters) {
+  const params = new URLSearchParams(filters);
+  params.set("dimension", widget.dimension);
+  params.set("metric", widget.metric);
+  if (isComparison(widget)) {
+    const [a, b] = widget.kind === "years" ? widget.options.years : widget.options.values;
+    params.set("a", a);
+    params.set("b", b);
+    return api(`/api/compare/${widget.kind}?${params}`);
+  }
+  return api(`/api/stats?${params}`);
+}
+
+function widgetTitle(widget, data) {
+  if (widget.kind === "values") {
+    const [a, b] = data ? data.series : widget.options.values;
+    return `${a} vs ${b}`;
+  }
   const metric = labelOf(state.meta.metrics, widget.metric);
   const dimension = labelOf(state.meta.dimensions, widget.dimension);
-  return `${metric} by ${dimension.charAt(0).toLowerCase()}${dimension.slice(1)}`;
+  const title = `${metric} by ${dimension.charAt(0).toLowerCase()}${dimension.slice(1)}`;
+  return widget.kind === "years" ? `${title}, ${widget.options.years.join(" vs ")}` : title;
 }
 
 function widgetCard(widget) {
   const data = state.stats.get(widget.id);
   const index = state.widgets.indexOf(widget);
-  const isFull = data.kind === "ordered" && data.rows.length > FULL_WIDTH_FROM;
+  const isFull = data.kind === "map" || (data.kind === "ordered" && data.rows.length > FULL_WIDTH_FROM)
+    || (data.kind === "years" && data.rows.length > TOP_BARS);
   const showingTable = state.tableOpen.has(widget.id);
-  const title = widgetTitle(widget);
+  const title = widgetTitle(widget, data);
 
   const toggle = (set) => {
     if (set.has(widget.id)) set.delete(widget.id);
@@ -688,6 +717,13 @@ function widgetCard(widget) {
 }
 
 function cardNote(data) {
+  if (data.kind === "values") {
+    return h("p", { class: "card-note", text: "Each measure has its own scale, so compare the two bars within a row." });
+  }
+  if (data.kind === "years") {
+    const shown = !data.ordered && data.rows.length > TOP_BARS ? `Top ${TOP_BARS} of ${data.rows.length}. The table shows all.` : "";
+    return shown ? h("p", { class: "card-note", text: shown }) : null;
+  }
   const notes = [];
   if (data.kind === "category" && data.rows.length > TOP_BARS) {
     notes.push(`Top ${TOP_BARS} of ${data.rows.length}. The table shows all.`);
@@ -699,24 +735,95 @@ function cardNote(data) {
   return notes.length ? h("p", { class: "card-note", text: notes.join(" ") }) : null;
 }
 
+function choiceSelect(label, value, options, onchange) {
+  return h("label", {}, label,
+    h("select", { onchange: (event) => onchange(event.target.value) },
+      ...options.map((option) => h("option", { value: option.id, text: option.label, selected: option.id === value }))));
+}
+
 function widgetEditor(widget) {
-  const select = (label, field, options) => h("label", {}, label,
-    h("select", { onchange: (event) => updateWidget(widget, field, event.target.value) },
-      ...options.map((option) => h("option", { value: option.id, text: option.label, selected: option.id === widget[field] }))));
-  return h("div", { class: "card-edit" },
-    select("Measure", "metric", state.meta.metrics),
-    select("Group by", "dimension", state.meta.dimensions));
+  const save = (changes) => saveWidget(widget, changes);
+  const parts = [choiceSelect("Chart", widget.kind, CHART_KINDS, (kind) => changeKind(widget, kind))];
+  if (widget.kind !== "values") {
+    parts.push(choiceSelect("Measure", widget.metric, state.meta.metrics, (metric) => save({ metric })));
+  }
+  const dimensions = widget.kind === "values"
+    ? state.meta.dimensions.filter((dimension) => COMPARABLE_KINDS.includes(dimension.kind))
+    : state.meta.dimensions;
+  parts.push(choiceSelect("Group by", widget.dimension, dimensions, (dimension) => (
+    widget.kind === "values" ? changeValuesDimension(widget, dimension) : save({ dimension }))));
+
+  if (widget.kind === "years") {
+    const years = yearChoices().map((year) => ({ id: year, label: year }));
+    const [a, b] = widget.options.years;
+    parts.push(choiceSelect("First year", a, years, (year) => save({ options: { years: [year, b] } })));
+    parts.push(choiceSelect("Second year", b, years, (year) => save({ options: { years: [a, year] } })));
+  }
+  if (widget.kind === "values") {
+    const [a, b] = widget.options.values;
+    const placeholder = [a, b].map((value) => ({ id: value, label: value }));
+    const first = choiceSelect("First", a, placeholder, (value) => save({ options: { values: [value, b] } }));
+    const second = choiceSelect("Second", b, placeholder, (value) => save({ options: { values: [a, value] } }));
+    parts.push(first, second);
+    valueChoices(widget.dimension).then((choices) => {
+      for (const [label, current] of [[first, a], [second, b]]) {
+        const select = label.querySelector("select");
+        select.replaceChildren(...choices.map((option) => h("option", { value: option.id, text: option.label, selected: option.id === current })));
+      }
+    }).catch(() => {});
+  }
+  return h("div", { class: "card-edit" }, ...parts);
+}
+
+// The values a breakdown has across the whole library, so any of them can be picked.
+async function valueChoices(dimension) {
+  const params = new URLSearchParams({ dimension, metric: "books" });
+  const { rows } = await api(`/api/stats?${params}`);
+  return rows.map((row) => ({ id: String(row.key), label: row.label }));
+}
+
+async function changeKind(widget, kind) {
+  if (kind === "years") {
+    const current = new Date().getFullYear();
+    saveWidget(widget, { kind, options: { years: [String(current - 1), String(current)] } });
+  } else if (kind === "values") {
+    const comparable = COMPARABLE_KINDS.includes(state.meta.dimensions.find((d) => d.id === widget.dimension).kind);
+    changeValuesDimension(widget, comparable ? widget.dimension : "category", kind);
+  } else {
+    saveWidget(widget, { kind, options: {} });
+  }
+}
+
+async function changeValuesDimension(widget, dimension, kind = "values") {
+  try {
+    const choices = await valueChoices(dimension);
+    if (choices.length < 2) {
+      toast("That breakdown needs at least two values with books before they can be compared.");
+      drawDashboard();
+      return;
+    }
+    saveWidget(widget, { kind, dimension, options: { values: [choices[0].id, choices[1].id] } });
+  } catch (error) {
+    toast(error.message);
+  }
 }
 
 function drawWidgetBody(widget) {
   const data = state.stats.get(widget.id);
   const body = document.querySelector(`#widget-${widget.id} .card-body`);
-  if (!data.rows.length) {
+  if (isComparison(widget)) {
+    body.replaceChildren(state.tableOpen.has(widget.id) ? compareTable(data) : compareChart(data));
+  } else if (!data.rows.length) {
     body.replaceChildren(h("div", { class: "chart-empty", text: "No data for this selection." }));
   } else if (state.tableOpen.has(widget.id)) {
     body.replaceChildren(dataTable(data, widget));
   } else if (data.kind === "category") {
     body.replaceChildren(rankedBars(data));
+  } else if (data.kind === "map") {
+    body.replaceChildren(h("div", { class: "chart-empty", text: "Loading the map…" }));
+    loadWorld()
+      .then((world) => body.replaceChildren(mapChart(data, widget, world)))
+      .catch(() => body.replaceChildren(h("div", { class: "chart-empty", text: "The map couldn't load. The Table button shows the values." })));
   } else {
     body.replaceChildren(columnChart(data, body.clientWidth || 520));
   }
@@ -731,10 +838,14 @@ async function saveAndReload(action) {
   }
 }
 
-function updateWidget(widget, field, value) {
+function saveWidget(widget, changes) {
   saveAndReload(() => api(`/api/widgets/${widget.id}`, "PUT", {
-    dimension: widget.dimension, metric: widget.metric, [field]: value,
+    kind: widget.kind, dimension: widget.dimension, metric: widget.metric, options: widget.options, ...changes,
   }));
+}
+
+function updateWidget(widget, field, value) {
+  saveWidget(widget, { [field]: value });
 }
 
 function removeWidget(widget) {
@@ -759,13 +870,18 @@ function addWidget() {
 function showTip(x, y, row, metric) {
   const tip = $("#tip");
   const value = row.value === null ? "No data" : `${formatValue(row.value, metric)} ${metricUnit(row.value, metric)}`;
-  tip.replaceChildren(h("strong", { text: value }), row.label);
+  const share = row.share === undefined ? null : h("span", { class: "tip-share", text: `${shareText(row.share)} of the total` });
+  tip.replaceChildren(...[h("strong", { text: value }), row.label, share].filter(Boolean));
   tip.hidden = false;
   const box = tip.getBoundingClientRect();
   const left = Math.min(x + 14, window.innerWidth - box.width - 8);
   const top = Math.max(8, y - box.height - 10);
   tip.style.left = `${Math.max(8, left)}px`;
   tip.style.top = `${top}px`;
+}
+
+function shareText(share) {
+  return share > 0 && share < 1 ? "Under 1%" : `${Math.round(share)}%`;
 }
 
 function hideTip() {
@@ -889,17 +1005,259 @@ function columnChart(data, width) {
   return chart;
 }
 
+// --- Map -------------------------------------------------------------------
+
+const MAP_STEPS = 5;
+const AVERAGES = ["avg_pages", "avg_rating"];
+let worldRequest = null;
+
+function loadWorld() {
+  worldRequest = worldRequest || api("/world.json").catch((error) => {
+    worldRequest = null;
+    throw error;
+  });
+  return worldRequest;
+}
+
+// Must match name_key in places.py, so the map and the server agree on names.
+function nameKey(name) {
+  return name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().split(/\s+/).filter(Boolean).join(" ");
+}
+
+function mapRows(data, level, world) {
+  const byArea = new Map();
+  const offMap = [];
+  const additive = !AVERAGES.includes(data.metric);
+  for (const row of withShares(data)) {
+    const ids = level === "continent"
+      ? world.features.filter((feature) => feature.continent === row.label).map((feature) => feature.id)
+      : [world.aliases[nameKey(row.label)]].filter(Boolean);
+    if (!ids.length) offMap.push(row);
+    for (const id of ids) {
+      const known = byArea.get(id);
+      // Two spellings of one country, like Spain and España, share its shape.
+      if (known && additive) {
+        byArea.set(id, { label: known.label, value: known.value + row.value, share: known.share + row.share });
+      }
+      else if (!known) byArea.set(id, row);
+    }
+  }
+  return { byArea, offMap };
+}
+
+// Shares only make sense for counts and sums, not for averages like rating.
+function withShares(data) {
+  if (AVERAGES.includes(data.metric)) return data.rows;
+  const total = data.rows.reduce((sum, row) => sum + (row.value || 0), 0);
+  return data.rows.map((row) => ({ ...row, share: total ? (row.value / total) * 100 : 0 }));
+}
+
+const MAP_MAX_ZOOM = 8;
+const MAP_ZOOM_STEP = 1.6;
+
+// Zoom buttons, and dragging to move around once zoomed in. Each chart keeps its view.
+function mapZoom(svg, widget, world) {
+  const full = { x: 0, y: 0, w: world.width, h: world.height };
+  let view = state.mapViews.get(widget.id) || full;
+  const button = (text, label, onclick) => h("button", { type: "button", class: "ghost", text, "aria-label": label, onclick });
+  const zoomOut = button("−", "Zoom out", () => zoomBy(1 / MAP_ZOOM_STEP));
+  const zoomIn = button("+", "Zoom in", () => zoomBy(MAP_ZOOM_STEP));
+  const reset = button("Reset", "Show the whole world", () => show(full));
+
+  function show(next) {
+    const w = Math.min(full.w, Math.max(full.w / MAP_MAX_ZOOM, next.w));
+    const height = (w * full.h) / full.w;
+    view = {
+      x: Math.min(full.w - w, Math.max(0, next.x)),
+      y: Math.min(full.h - height, Math.max(0, next.y)),
+      w,
+      h: height,
+    };
+    state.mapViews.set(widget.id, view);
+    svg.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
+    const zoomed = view.w < full.w - 0.01;
+    svg.classList.toggle("zoomed", zoomed);
+    zoomIn.disabled = view.w <= full.w / MAP_MAX_ZOOM + 0.01;
+    zoomOut.disabled = !zoomed;
+    reset.disabled = !zoomed;
+  }
+
+  function zoomBy(factor) {
+    const w = view.w / factor;
+    const height = (w * full.h) / full.w;
+    show({ x: view.x + (view.w - w) / 2, y: view.y + (view.h - height) / 2, w });
+  }
+
+  let drag = null;
+  svg.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || view.w >= full.w - 0.01) return;
+    drag = { x: event.clientX, y: event.clientY, view };
+    svg.setPointerCapture(event.pointerId);
+    hideTip();
+  });
+  svg.addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    const scale = drag.view.w / svg.getBoundingClientRect().width;
+    show({ x: drag.view.x - (event.clientX - drag.x) * scale, y: drag.view.y - (event.clientY - drag.y) * scale, w: drag.view.w });
+    hideTip();
+  });
+  const stop = () => { drag = null; };
+  svg.addEventListener("pointerup", stop);
+  svg.addEventListener("pointercancel", stop);
+
+  show(view);
+  return h("div", { class: "map-zoom", role: "group", "aria-label": "Zoom" }, zoomOut, zoomIn, reset);
+}
+
+function areaLabel(row, metric) {
+  const share = row.share === undefined ? "" : `, ${shareText(row.share)} of the total`;
+  return `${row.label}: ${formatValue(row.value, metric)} ${metricUnit(row.value, metric)}${share}`;
+}
+
+function mapLevelSwitch(widget, level) {
+  const option = (value, label) => h("button", {
+    type: "button", class: "ghost", text: label, "aria-pressed": String(level === value),
+    onclick: () => { if (level !== value) updateWidget(widget, "dimension", value); },
+  });
+  return h("div", { class: "map-controls", role: "group", "aria-label": "Show by" },
+    option("country", "Country"), option("continent", "Continent"));
+}
+
+function mapLegend(low, high, metric) {
+  // With a single value there is no range to show, only the one shade used.
+  const steps = low === high ? [MAP_STEPS - 1] : Array.from({ length: MAP_STEPS }, (_, step) => step);
+  const swatches = steps.map((step) => h("span", { class: `map-swatch step-${step}` }));
+  return h("div", { class: "map-legend" },
+    low === high ? null : h("span", { text: formatValue(low, metric) }), ...swatches,
+    h("span", { text: `${formatValue(high, metric)} ${metricUnit(high, metric)}` }),
+    h("span", { class: "map-swatch no-data map-legend-gap" }), h("span", { text: "No data" }));
+}
+
+function mapChart(data, widget, world) {
+  const level = widget.dimension === "continent" ? "continent" : "country";
+  const { byArea, offMap } = mapRows(data, level, world);
+  const values = [...byArea.values()].map((row) => row.value).filter((value) => value !== null);
+  const high = Math.max(...values);
+  // Counts start from zero. Averages, like ratings, spread over the range they actually have.
+  const low = AVERAGES.includes(data.metric) ? Math.min(...values) : 0;
+  const stepOf = (value) => (high === low ? MAP_STEPS - 1
+    : Math.min(MAP_STEPS - 1, Math.floor(((value - low) / (high - low)) * MAP_STEPS)));
+
+  const svg = s("svg", {
+    class: "map", viewBox: `0 0 ${world.width} ${world.height}`, role: "img",
+    "aria-label": `World map of ${widgetTitle(widget).toLowerCase()}. Use the Table button for the values.`,
+  });
+  const zoom = mapZoom(svg, widget, world);
+  const area = (feature) => {
+    const row = byArea.get(feature.id);
+    const shade = row && row.value !== null ? `step-${stepOf(row.value)}` : "no-data";
+    return s("path", { class: `map-area ${shade}`, d: feature.d });
+  };
+
+  if (level === "continent") {
+    const continents = [...new Set(world.features.map((feature) => feature.continent))];
+    for (const name of continents) {
+      const members = world.features.filter((feature) => feature.continent === name);
+      const row = byArea.get(members[0].id) || { label: name, value: null };
+      const group = s("g", { class: "map-group" }, ...members.map(area));
+      if (row.value !== null) {
+        group.setAttribute("tabindex", "0");
+        group.setAttribute("aria-label", areaLabel(row, data.metric));
+      }
+      attachTip(group, row, data.metric);
+      svg.append(group);
+    }
+  } else {
+    for (const feature of world.features) {
+      const path = area(feature);
+      const row = byArea.get(feature.id) || { label: feature.name, value: null };
+      if (byArea.has(feature.id)) {
+        path.setAttribute("tabindex", "0");
+        path.setAttribute("aria-label", areaLabel(row, data.metric));
+      }
+      attachTip(path, row, data.metric);
+      svg.append(path);
+    }
+  }
+
+  const missing = offMap.map((row) => `${row.label} (${formatValue(row.value, data.metric)})`).join(", ");
+  return h("div", { class: "map-chart" },
+    h("div", { class: "map-toolbar" }, mapLevelSwitch(widget, level), zoom),
+    svg,
+    values.length ? mapLegend(Math.min(...values), high, data.metric) : null,
+    offMap.length ? h("p", { class: "card-note", text: `Not on the map: ${missing}.` }) : null);
+}
+
+// --- Comparisons -------------------------------------------------------------
+
+function compareItems(data) {
+  if (data.kind === "values") {
+    return data.metrics.map((metric) => ({ label: metric.label, values: metric.values, metric: metric.id }));
+  }
+  return data.rows.map((row) => ({ label: row.label, values: row.values, metric: data.metric }));
+}
+
+function compareLegend(series) {
+  return h("div", { class: "cmp-legend" }, ...series.map((name, index) => h("span", { class: `cmp-key cmp-${index}` },
+    h("span", { class: `cmp-swatch cmp-${index}` }), name)));
+}
+
+// Outlined bars with the values written in each series' color, as the user chose.
+function compareRows(items, series, ownScale) {
+  const peakOf = (values) => Math.max(0, ...values.map((value) => value || 0)) || 1;
+  const shared = peakOf(items.flatMap((item) => item.values));
+  return h("div", { class: "cmp-rows" }, ...items.map((item) => {
+    const peak = ownScale ? peakOf(item.values) : shared;
+    return h("div", { class: "cmp-row" },
+      h("div", { class: "cmp-label", text: item.label, title: item.label }),
+      h("div", { class: "cmp-pair" }, ...item.values.map((value, index) => {
+        const line = h("div", {
+          class: "cmp-line", tabIndex: 0,
+          "aria-label": `${item.label}, ${series[index]}: ${formatValue(value, item.metric)}`,
+        },
+          value ? h("div", { class: `cmp-bar cmp-${index}`, style: `width:calc((100% - 64px) * ${value / peak})` }) : null,
+          h("span", { class: `cmp-value cmp-${index}`, text: formatValue(value, item.metric) }));
+        attachTip(line, { label: `${item.label} · ${series[index]}`, value }, item.metric);
+        return line;
+      })));
+  }));
+}
+
+function compareChart(data) {
+  let items = compareItems(data);
+  if (data.kind === "years" && !data.ordered) items = items.slice(0, TOP_BARS);
+  if (!items.length || items.every((item) => item.values.every((value) => !value))) {
+    return h("div", { class: "chart-empty", text: "No data for this selection." });
+  }
+  return h("div", {}, compareLegend(data.series), compareRows(items, data.series, data.kind === "values"));
+}
+
+function compareTable(data) {
+  const items = compareItems(data).filter((item) => item.values.some(Boolean));
+  const first = data.kind === "values" ? "Measure" : labelOf(state.meta.dimensions, data.dimension);
+  return h("div", { class: "table-wrap" },
+    h("table", { class: "data-table" },
+      h("thead", {}, h("tr", {}, h("th", { text: first }),
+        ...data.series.map((name) => h("th", { class: "num", text: name })))),
+      h("tbody", {}, ...items.map((item) => h("tr", {},
+        h("td", { text: item.label }),
+        ...item.values.map((value) => h("td", { class: "num", text: formatValue(value, item.metric) })))))));
+}
+
 function dataTable(data, widget) {
   // Empty periods only exist to space the axis, so the table leaves them out.
-  const rows = data.rows.filter((row) => row.value);
+  const rows = (data.kind === "map" ? withShares(data) : data.rows).filter((row) => row.value);
+  const shares = rows.some((row) => row.share !== undefined);
   return h("div", { class: "table-wrap" },
     h("table", { class: "data-table" },
       h("thead", {}, h("tr", {},
         h("th", { text: labelOf(state.meta.dimensions, widget.dimension) }),
-        h("th", { class: "num", text: labelOf(state.meta.metrics, widget.metric) }))),
+        h("th", { class: "num", text: labelOf(state.meta.metrics, widget.metric) }),
+        shares ? h("th", { class: "num", text: "% of total" }) : null)),
       h("tbody", {}, ...rows.map((row) => h("tr", {},
         h("td", { text: row.label }),
-        h("td", { class: "num", text: formatValue(row.value, data.metric) }))))));
+        h("td", { class: "num", text: formatValue(row.value, data.metric) }),
+        shares ? h("td", { class: "num", text: shareText(row.share) }) : null)))));
 }
 
 // --- Wiring ----------------------------------------------------------------

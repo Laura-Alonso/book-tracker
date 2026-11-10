@@ -18,6 +18,7 @@ STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/world.json": ("world.json", "application/json; charset=utf-8"),
 }
 MAX_BODY = 1024 * 1024
 FILTERS = ("status", "year", "category", "genre", "country")
@@ -57,6 +58,16 @@ def _kobo_preview(conn, query):
         raise BadRequest(str(error))
 
 
+def _compare_years(conn, query):
+    years = [query.get("a", ""), query.get("b", "")]
+    return store.compare_years(conn, query.get("dimension"), query.get("metric"), years, _filters(query))
+
+
+def _compare_values(conn, query):
+    values = [query.get("a", ""), query.get("b", "")]
+    return store.compare_values(conn, query.get("dimension"), values, _filters(query))
+
+
 def _stats(conn, query):
     return store.stats(conn, query.get("dimension"), query.get("metric"), _filters(query))
 
@@ -81,6 +92,8 @@ GET_ROUTES = {
     "/api/widgets": lambda conn, query: store.list_widgets(conn),
     "/api/meta": lambda conn, query: store.meta(conn),
     "/api/stats": _stats,
+    "/api/compare/years": _compare_years,
+    "/api/compare/values": _compare_values,
     "/api/summary": lambda conn, query: store.summary(conn, _filters(query)),
     "/api/lookup/search": _search,
     "/api/lookup/author": _author,

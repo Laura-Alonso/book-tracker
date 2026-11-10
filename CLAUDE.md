@@ -18,6 +18,7 @@ scripts/setup.sh            # once per clone, turns on the git hooks
 - `store.py`: SQLite schema, validation and dashboard statistics.
 - `catalog.py`: Open Library and Wikidata lookups.
 - `kobo.py`: reads titles and status from a Kobo over USB. It must never write to the device.
+- `places.py` and `static/world.json`: country names, continents and map outlines. Rebuild the map file with `python3 -B scripts/build_world_map.py`, which downloads public-domain Natural Earth data.
 - `static/`: the interface in plain JavaScript. Page content is set with `textContent`, because book titles come from outside.
 - `docs/DIARY.md`: progress, pending work and the handoff between sessions.
 
