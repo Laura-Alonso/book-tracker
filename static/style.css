@@ -317,6 +317,32 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
 .kobo-list label { display: flex; align-items: baseline; gap: 8px; padding: 4px 2px; }
 .kobo-list input { flex: none; }
 .kobo-note { display: block; color: var(--muted); font-size: 13px; }
+.saga-fields { display: flex; align-items: end; gap: 10px; }
+.saga-fields label:first-child { flex: 1; min-width: 0; }
+.saga-fields label:nth-child(2) { width: 120px; }
+.saga-status-line:empty { display: none; }
+.saga-status-line { margin: -4px 0 0; font-size: 13px; }
+.form-warnings {
+  padding: 8px 10px; border-radius: 6px; font-size: 13.5px; color: var(--ink);
+  background: var(--empty-bg); box-shadow: inset 3px 0 0 var(--empty-line);
+}
+.form-warnings div + div { margin-top: 4px; }
+.sagas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.saga-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+.saga-head h3 { font-size: 16px; }
+.saga-progress { height: 8px; border-radius: 4px; background: var(--wash); overflow: hidden; }
+.saga-progress-bar { height: 100%; border-radius: 4px; background: var(--series-1); }
+.saga-count { margin: 6px 0 10px; color: var(--ink-2); font-size: 13.5px; }
+.saga-books { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.saga-book { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 14px; }
+.saga-book .book-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.saga-number { color: var(--muted); font-variant-numeric: tabular-nums; }
+.saga-state { color: var(--muted); font-size: 12.5px; }
+.saga-book.status-read .saga-state, .saga-book.status-reading .saga-state { color: var(--ink-2); font-weight: 600; }
+.saga-missing-title { color: var(--muted); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saga-add { font-size: 12.5px; padding: 0 6px; color: var(--series-1); }
+.saga-source { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; }
+.saga-refresh { font-size: 12.5px; padding: 0 4px; }
 .origin-detail { display: flex; align-items: end; gap: 10px; }
 .origin-detail label:first-child { flex: 1; min-width: 0; }
 /* Fields with nothing in them. The placeholder is a single space, so it stays invisible. */
@@ -344,7 +370,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
 @media (max-width: 760px) {
   main { padding: 16px 16px 48px; }
   .topbar { padding: 12px 16px; gap: 12px; flex-wrap: wrap; }
-  .widgets { grid-template-columns: minmax(0, 1fr); }
+  .widgets, .sagas { grid-template-columns: minmax(0, 1fr); }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #lib-query { margin-left: 0; width: 100%; }
   .book { grid-template-columns: 44px minmax(0, 1fr) auto; }

@@ -4,11 +4,11 @@ Updated with the `diary` skill (`/diary`). New sessions load "Pick up here" and 
 
 ## Pick up here
 
-_Last updated: 2026-11-10, branch `develop`._
+_Last updated: 2026-11-17, branch `develop`._
 
-- **Next step:** rework the comparison charts, Compare two years and Compare two values. The user doesn't like them yet, so start by asking what to change before building anything. The code is `compareChart`, `compareRows` and `compareTable` in `static/app.js`, the `.cmp-*` styles, and `compare_years` and `compare_values` in `store.py`.
-- Everything up to the map, the current-year default and the comparison charts (schema 7) is committed, merged to `main` and pushed, at the user's request on 2026-11-10. `main` and `develop` match.
-- The real library is at schema 7, with backups `data/books.db.v*.bak`. The dev library is at 6 and upgrades when started with `--dev`. Restart any server after a Python change.
+- **Next step:** two open questions under Pending. Rework the comparison charts: the user dislikes them, so ask what to change first. The code is `compareChart`, `compareRows` and `compareTable` in `static/app.js`, the `.cmp-*` styles, and `compare_years` and `compare_values` in `store.py`. And choose a second catalog for Spanish books.
+- Work from 2026-11-11 to 2026-11-17 (date rules, form warnings, sagas and the Sagas page with full Wikidata lists, the France map fix, the always-visible catalog search, three languages, alphabetical dropdowns, accent-free library filter; schema 9) is committed on `develop`. It is not pushed and not merged to `main`. `main` is still at the 2026-11-10 release.
+- The real library is at schema 9, with backups `data/books.db.v*.bak`. The dev library is behind and upgrades when started with `--dev`. Restart any server after a Python change.
 - Books imported from the Kobo have no finish dates, so the dashboard's current-year default leaves them out until dates are added, or with Any year.
 - **Never push without explicit approval for that specific push**, and run the `audit` skill before every push. No Claude attribution in commits or pull requests.
 - Charts must be checked in a browser: use headless Google Chrome (`--headless=new --virtual-time-budget=… --dump-dom` or `--screenshot`) against a throwaway server and database. Hide `.widgets.loading` opacity in screenshot copies, or they look faded. Safari automation is off.
@@ -20,12 +20,15 @@ _Last updated: 2026-11-10, branch `develop`._
 **Open questions**
 
 - [ ] What should the comparison charts look like instead? The user dislikes the current ones, but hasn't said why yet.
+- [ ] A second catalog for Spanish books: Google Books with a free key, or Spain's ISBN agency database? Needed because Open Library misses many Spanish editions.
 
 **Setup for the user**
 
 - [ ] Add full name, address and phone to `.private-patterns`.
 
 **Product ideas**
+
+- [ ] Better coverage of Spanish editions. Open Library lacks many of them: one known Spanish edition wasn't found by title or ISBN. Google Books as a fallback was offered on 2026-11-11 and declined for now. It needs a free API key kept out of git, and keyless requests got "too many requests". The workaround is to search the original title or the author.
 
 - [ ] Reading pace, and a yearly reading goal.
 - [ ] Support more than one genre and author per book. Today each book has one of each.
@@ -56,6 +59,37 @@ _Last updated: 2026-11-10, branch `develop`._
 - `author_nobel` is unknown (NULL) until the author is looked up, which is different from 0 (no prize). Any Nobel counts, not only Literature, and the user can correct the checkbox.
 
 ## Log
+
+### 2026-11-17: Fewer languages
+
+- At the user's request, the language list is Spanish, Portuguese and English. The real library only used Spanish and English, so no book was affected.
+- The library's filter box now ignores accents as well as capitals, and also matches saga names. The online catalog already did both: a title typed without accents finds the accented one. Its timeout went from 10 to 20 seconds, because Open Library is sometimes slow. Checked in headless Chrome.
+- At the user's request, every dropdown lists its choices alphabetically, ignoring accents and capitals: status, language, genre within each group, origin, format, the library's sort, dashboard filters, and the chart editor. Kept as before: "Not set", "All…" and "Any year" at the top, years newest first, new books starting as Pending, and the library sorted by Recently added. Checked in headless Chrome. The tabs above the library are buttons, not a dropdown, so they keep the reading order.
+
+### 2026-11-16: Review form fixes, and Spanish catalog coverage
+
+- Ticking None for "Who or where it came from" now also sets "How it came to me" to None when that was Not set, so both stop being highlighted. A Gift or Recommendation already chosen is kept. "Most relevant phrase" and "Notes" are optional and no longer highlighted when empty. Checked in headless Chrome.
+- Coverage of Spanish books: a Spanish ISBN (the user's "a veterinary manual") is in neither Open Library's search nor its ISBN lookup, nor in a web search. Google Books without a key returned "too many requests", and the National Library's open data endpoint returned 403. Offered: Google Books with a free key, or reading Spain's ISBN agency database (official, but no API). Waiting for the user to choose.
+
+### 2026-11-13: Form warnings, sagas, and France on the map
+
+- The book form warns, without blocking, when the title is already in the library (ignoring accents and capitals) and when a book is marked Read with no finish date.
+- Sagas: books have `saga` and `saga_number` (schema 8), a Saga breakdown on the dashboard, and a new Sagas page. Each saga shows its books in order, how many are read, and the next to read, from the user's own books only. The form has Saga and Number fields and a Detect saga button. Detection also runs by itself after picking a catalog result, but never replaces a saga already typed.
+- Detection uses Wikidata (`catalog.saga_of`): the book's "part of the series" and its number. A series found by its own name, like Saga A, gives the saga without a number. Films and games with the same title are skipped. Checked by hand: Saga A found as a saga. For the first book of a well-known saga, the right saga and number 1 were picked from the real data, but the final name request was rate-limited after many test requests that day.
+- Fixed: Wikidata sometimes answers a throttled request with an error inside a normal reply. That used to read as "nothing found", for sagas and for author country and Nobel. It now counts as the catalog being unreachable.
+- France's outline included French Guiana, so France also lit up in South America. The map build now leaves overseas parts off France, and `static/world.json` was rebuilt.
+- Verified: unit tests, and in headless Chrome the two warnings, Detect saga with a stand-in for Wikidata, and the Sagas page in light and dark mode. Not committed yet.
+- At the user's request, the Sagas page shows each saga's full book list from Wikidata, so missing books appear in order as "Not yet yours" with an Add button that adds them as Pending. The list comes from a SPARQL query on query.wikidata.org, covering books that say they are part of the series and parts the series lists. Spanish titles are used when Wikidata has them. Your books are matched by number or title.
+- Lists are saved in a `saga_catalog` table (schema 9) for 30 days, with a Refresh link. They are fetched one saga at a time with a pause, because Wikidata rate-limits. When it can't be reached, a saved list is used.
+- Verified: unit tests, a Chrome check with a stand-in for Wikidata (rows, Add, and no new lookups when reopening), and one real fetch for a well-known saga, which returned 10 books in order with Spanish titles. Saga A: Wikidata has the saga but doesn't list its books, so its card says so and shows only the user's books.
+- At the user's request, the catalog search in the book form is always shown, also for saved books, pre-filled with the title. It only searches by itself for books still to review. Picking a result on a saved book still keeps its title. Checked in headless Chrome.
+
+### 2026-11-11: Rules for book dates
+
+- At the user's request: reading dates can't be in the future or before 1900, the publication year can't be in the future (it used to allow next year), and a reading can't start or finish before the publication year. A finish before its start was already refused.
+- The server enforces these in `store.py`. The form's date pickers and publication year carry the same limits, so the browser stops them first.
+- Both libraries were checked first and had nothing breaking these rules.
+- Verified: 157 unit tests, and in headless Chrome a future finish date is blocked by the form and a reading before publication shows the server's message. Nothing was saved in either case. Not committed yet.
 
 ### 2026-11-10: Map zoom, current-year default and comparison charts
 

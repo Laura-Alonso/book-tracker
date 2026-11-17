@@ -47,6 +47,11 @@ class BookValidation(unittest.TestCase):
         self.assertEqual(len(store.GENRES["Non-fiction"]), 5)
         self.assertEqual(len(set(store.ALL_GENRES)), 18)
 
+    def test_only_the_users_languages_are_offered(self):
+        self.assertEqual(store.LANGUAGES, ("Spanish", "Portuguese", "English"))
+        with self.assertRaises(store.ValidationError):
+            store.clean_book({"title": "x", "language": "French"})
+
     def test_nobel_is_yes_no_or_unknown(self):
         for given, expected in ((True, 1), (1, 1), (False, 0), (0, 0), (None, None)):
             self.assertEqual(store.clean_book({"title": "x", "author_nobel": given})["author_nobel"], expected)
