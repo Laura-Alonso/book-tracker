@@ -5,7 +5,7 @@ import shutil
 import sqlite3
 import unicodedata
 from collections import Counter, namedtuple
-from datetime import date
+from datetime import date, timedelta
 
 import places
 
@@ -20,23 +20,21 @@ GENRES = {
 }
 CATEGORIES = tuple(GENRES)
 ALL_GENRES = tuple(genre for genres in GENRES.values() for genre in genres)
-LANGUAGES = (
-    "Arabic", "Basque", "Catalan", "Chinese", "Dutch", "English", "French",
-    "Galician", "German", "Greek", "Italian", "Japanese", "Korean", "Latin",
-    "Portuguese", "Russian", "Spanish", "Other",
-)
+# The languages the user reads in, in the order they chose.
+LANGUAGES = ("Spanish", "Portuguese", "English")
 # Stored in origin and origin_detail when the answer is "none", which is
 # different from NULL (not answered yet). Charts and suggestions skip it.
 NO_ORIGIN = "none"
 ORIGINS = ("gift", "recommendation", NO_ORIGIN)
 FORMATS = ("Paper", "Ebook", "Audiobook")
 MAX_READINGS = 100
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 9
+SAGA_CATALOG_DAYS = 30
 
 BOOK_COLUMNS = (
     "title", "author", "status", "pages", "category", "genre", "language",
     "country", "author_nobel", "pub_year", "rating", "origin", "origin_detail",
-    "isbn", "cover_url", "ol_key", "quote", "notes",
+    "isbn", "cover_url", "ol_key", "quote", "notes", "saga", "saga_number",
 )
 
 # The tables below describe schema version 2. New databases are created at
@@ -172,6 +170,28 @@ PRAGMA user_version = 7;
 COMMIT;
 """
 
+# A book can belong to a saga, with its place in it (2.5 allows in-between novellas).
+MIGRATE_7_TO_8 = """
+BEGIN;
+ALTER TABLE books ADD COLUMN saga TEXT;
+ALTER TABLE books ADD COLUMN saga_number REAL;
+PRAGMA user_version = 8;
+COMMIT;
+"""
+
+# Each saga's full book list from Wikidata, kept so the Sagas page doesn't ask
+# again every time it opens. key is the saga name in title_key form.
+MIGRATE_8_TO_9 = """
+BEGIN;
+CREATE TABLE saga_catalog (
+    key        TEXT PRIMARY KEY,
+    data       TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+PRAGMA user_version = 9;
+COMMIT;
+"""
+
 DEFAULT_WIDGETS = (
     ("finish_month", "pages"),
     ("finish_year", "books"),
@@ -235,6 +255,7 @@ DIMENSIONS = {
     "genre": Dimension("Genre", "genre", "category", None, str),
     "language": Dimension("Language", "language", "category", None, str),
     "author": Dimension("Author", "author", "category", None, str),
+    "saga": Dimension("Saga", "saga", "category", None, str),
     "country": Dimension("Author's country", "country", "map", None, str),
     "continent": Dimension("Author's continent", "continent(country)", "map", None, str),
     "status": Dimension("Status", "status", "category", None, _capitalized),
@@ -356,6 +377,12 @@ def init_db(conn):
         version = 6
     if version == 6:
         conn.executescript(MIGRATE_6_TO_7)
+        version = 7
+    if version == 7:
+        conn.executescript(MIGRATE_7_TO_8)
+        version = 8
+    if version == 8:
+        conn.executescript(MIGRATE_8_TO_9)
 
 
 def backup_if_upgrading(path):
@@ -414,14 +441,43 @@ def _rating(data):
     return round(number, 1)
 
 
+def _publication_year(data):
+    year = _integer(data, "pub_year", 0, 9999)
+    if year is not None and year > date.today().year:
+        raise ValidationError("The publication year can't be in the future")
+    return year
+
+
+EARLIEST_DATE = date(1900, 1, 1)
+DATE_LABELS = {"started_on": "A start date", "finished_on": "A finish date"}
+
+
 def _date(data, field):
     value = _text(data, field)
     if value is None:
         return None
+    label = DATE_LABELS.get(field, field)
     try:
-        return date.fromisoformat(value).isoformat()
+        day = date.fromisoformat(value)
     except ValueError:
-        raise ValidationError("{} must be a date like 2026-01-31".format(field))
+        raise ValidationError("{} must be a date like 2026-01-31".format(label))
+    if day > date.today():
+        raise ValidationError("{} can't be in the future".format(label))
+    if day < EARLIEST_DATE:
+        raise ValidationError("{} can't be before {}".format(label, EARLIEST_DATE.year))
+    return day.isoformat()
+
+
+def _check_readings_after_publication(book, readings):
+    """A book can't be read before it was published."""
+    published = book["pub_year"]
+    if published is None:
+        return
+    for reading in readings:
+        for field in ("started_on", "finished_on"):
+            if reading[field] and int(reading[field][:4]) < published:
+                raise ValidationError("{} is before the book was published in {}".format(
+                    DATE_LABELS[field], published))
 
 
 def _choice(data, field, options, label):
@@ -489,7 +545,7 @@ def clean_book(data):
         "title": title,
         "status": status,
         "pages": _integer(data, "pages", 1, 100000),
-        "pub_year": _integer(data, "pub_year", 0, date.today().year + 1),
+        "pub_year": _publication_year(data),
         "rating": _rating(data),
         "category": category,
         "genre": genre,
@@ -501,7 +557,24 @@ def clean_book(data):
         book[field] = _text(data, field)
     if book["origin"] == NO_ORIGIN:
         book["origin_detail"] = NO_ORIGIN
+    book["saga"] = _text(data, "saga")
+    book["saga_number"] = _saga_number(data)
+    if book["saga_number"] is not None and book["saga"] is None:
+        raise ValidationError("Add the saga's name to go with its number")
     return book
+
+
+def _saga_number(data):
+    value = data.get("saga_number")
+    if value is None or value == "":
+        return None
+    try:
+        number = float(str(value).replace(",", "."))
+    except ValueError:
+        raise ValidationError("The number in the saga must be a number, like 3 or 2.5")
+    if not 0 < number <= 1000:
+        raise ValidationError("The number in the saga must be between 0.1 and 1000")
+    return round(number, 1)
 
 
 # --- Books ----------------------------------------------------------------
@@ -562,6 +635,7 @@ def _save_readings(conn, book_id, readings):
 def create_book(conn, data):
     book = clean_book(data)
     readings = clean_readings(data.get("readings"))
+    _check_readings_after_publication(book, readings)
     columns = ", ".join(BOOK_COLUMNS)
     marks = ", ".join("?" for _ in BOOK_COLUMNS)
     cursor = conn.execute(
@@ -576,6 +650,7 @@ def create_book(conn, data):
 def update_book(conn, book_id, data):
     book = clean_book(data)
     readings = clean_readings(data.get("readings"))
+    _check_readings_after_publication(book, readings)
     assignments = ", ".join("{} = ?".format(c) for c in BOOK_COLUMNS)
     cursor = conn.execute(
         "UPDATE books SET {} WHERE id = ?".format(assignments),
@@ -682,6 +757,28 @@ def kobo_apply(conn, data):
             if conn.execute("UPDATE books SET status = ? WHERE id = ?", (status, book_id)).rowcount == 0:
                 raise NotFound("Book not found")
     return {"added": len(additions), "updated": len(changes)}
+
+
+def saga_catalog(conn, name):
+    """A saga's saved book list, marked stale after SAGA_CATALOG_DAYS, or None."""
+    row = conn.execute(
+        "SELECT data, fetched_at FROM saga_catalog WHERE key = ?", (title_key(name),)
+    ).fetchone()
+    if row is None:
+        return None
+    fetched = date.fromisoformat(row["fetched_at"])
+    return dict(json.loads(row["data"]), fetched_at=row["fetched_at"],
+                stale=fetched < date.today() - timedelta(days=SAGA_CATALOG_DAYS))
+
+
+def save_saga_catalog(conn, name, data):
+    fetched = date.today().isoformat()
+    conn.execute(
+        "INSERT OR REPLACE INTO saga_catalog (key, data, fetched_at) VALUES (?, ?, ?)",
+        (title_key(name), json.dumps(data), fetched),
+    )
+    conn.commit()
+    return dict(data, fetched_at=fetched, stale=False)
 
 
 # --- Widgets --------------------------------------------------------------
@@ -950,6 +1047,7 @@ def meta(conn):
         "metrics": [{"id": k, "label": m.label} for k, m in METRICS.items()],
         "genres": distinct("SELECT DISTINCT genre FROM books WHERE genre IS NOT NULL ORDER BY genre"),
         "countries": distinct("SELECT DISTINCT country FROM books WHERE country IS NOT NULL ORDER BY country"),
+        "sagas": distinct("SELECT DISTINCT saga FROM books WHERE saga IS NOT NULL ORDER BY saga"),
         "places": distinct("SELECT DISTINCT place FROM readings WHERE place IS NOT NULL ORDER BY place"),
         "origin_details": distinct(
             "SELECT DISTINCT origin_detail FROM books"

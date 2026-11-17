@@ -51,6 +51,30 @@ def _author(conn, query):
     return {key: found[key] if known[key] is None else known[key] for key in known}
 
 
+def _saga(conn, query):
+    title = query.get("title", "").strip()
+    if not title:
+        raise BadRequest("A title is required")
+    return catalog.saga_of(title)
+
+
+def _saga_catalog(conn, query):
+    name = query.get("name", "").strip()
+    if not name:
+        raise BadRequest("A saga name is required")
+    saved = store.saga_catalog(conn, name)
+    if saved and not saved["stale"] and query.get("refresh") != "1":
+        return dict(saved, cached=True)
+    try:
+        found = catalog.saga_books(name)
+    except catalog.CatalogError:
+        # An old list is better than none when Wikidata can't be reached.
+        if saved:
+            return dict(saved, cached=True)
+        raise
+    return dict(store.save_saga_catalog(conn, name, found), cached=False)
+
+
 def _kobo_preview(conn, query):
     try:
         return store.kobo_preview(conn, kobo.read_books())
@@ -97,6 +121,8 @@ GET_ROUTES = {
     "/api/summary": lambda conn, query: store.summary(conn, _filters(query)),
     "/api/lookup/search": _search,
     "/api/lookup/author": _author,
+    "/api/lookup/saga": _saga,
+    "/api/sagas/catalog": _saga_catalog,
     "/api/kobo/preview": _kobo_preview,
 }
 POST_ROUTES = {

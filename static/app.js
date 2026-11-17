@@ -21,8 +21,13 @@ const TOP_BARS = 10;
 const FULL_WIDTH_FROM = 30;
 const KEYBOARD_MARK_LIMIT = 40;
 const NO_ORIGIN = "none";
+const EARLIEST_DATE = "1900-01-01";
 
 const $ = (selector) => document.querySelector(selector);
+
+// Dropdowns list their choices alphabetically, as the user asked.
+const alphabetical = (values) => [...values].sort((a, b) => a.localeCompare(b));
+const byLabel = (options) => [...options].sort((a, b) => a.label.localeCompare(b.label));
 
 // All text goes through textContent, so titles from the catalog can't inject markup.
 function h(tag, props = {}, ...children) {
@@ -89,17 +94,21 @@ function metricUnit(value, metric) {
 
 // --- Navigation ------------------------------------------------------------
 
+const VIEWS = ["library", "dashboard", "sagas"];
+
 function currentView() {
-  return location.hash === "#dashboard" ? "dashboard" : "library";
+  const view = location.hash.slice(1);
+  return VIEWS.includes(view) ? view : "library";
 }
 
 function showView() {
   const view = currentView();
-  for (const name of ["library", "dashboard"]) $("#" + name).hidden = name !== view;
+  for (const name of VIEWS) $("#" + name).hidden = name !== view;
   document.querySelectorAll("nav a").forEach((link) => {
     link.classList.toggle("active", link.dataset.view === view);
   });
   if (view === "dashboard") loadDashboard();
+  else if (view === "sagas") renderSagas();
   else renderLibrary();
 }
 
@@ -113,7 +122,8 @@ async function refresh() {
 function fillDatalists() {
   form.elements.language.replaceChildren(
     h("option", { value: "", text: "Not set" }),
-    ...state.meta.languages.map((value) => h("option", { value, text: value })));
+    ...alphabetical(state.meta.languages).map((value) => h("option", { value, text: value })));
+  $("#saga-options").replaceChildren(...state.meta.sagas.map((value) => h("option", { value })));
   $("#country-options").replaceChildren(...state.meta.countries.map((value) => h("option", { value })));
   $("#place-options").replaceChildren(...state.meta.places.map((value) => h("option", { value })));
   $("#origin-options").replaceChildren(...state.meta.origin_details.map((value) => h("option", { value })));
@@ -131,10 +141,11 @@ const SORTERS = {
 function renderLibrary() {
   renderStatusTabs();
 
-  const query = state.libQuery.trim().toLowerCase();
+  // Ignores capitals and accents, so "circulo" finds "Círculo".
+  const query = nameKey(state.libQuery);
   const visible = state.books
     .filter(inCurrentTab)
-    .filter((book) => !query || `${book.title} ${book.author || ""}`.toLowerCase().includes(query))
+    .filter((book) => !query || nameKey(`${book.title} ${book.author || ""} ${book.saga || ""}`).includes(query))
     .sort(SORTERS[state.libSort]);
 
   const pages = visible.reduce((sum, book) => sum + (book.pages || 0), 0);
@@ -175,14 +186,14 @@ function coverImage(url) {
 function bookRow(book) {
   const details = [
     book.author, book.author_nobel ? "Nobel Prize" : null, book.pub_year, book.pages ? `${num(book.pages)} pages` : null,
-    book.category, book.genre, book.language, book.country, originText(book),
+    book.category, book.genre, sagaText(book), book.language, book.country, originText(book),
   ].filter(Boolean).join(" · ");
   const history = readingSummary(book);
 
   const statusSelect = h("select", {
     "aria-label": `Status of ${book.title}`,
     onchange: (event) => changeStatus(book, event.target.value),
-  }, ...state.meta.statuses.map((status) => h("option", { value: status, text: capitalize(status), selected: status === book.status })));
+  }, ...alphabetical(state.meta.statuses).map((status) => h("option", { value: status, text: capitalize(status), selected: status === book.status })));
 
   return h("li", { class: "book" },
     coverImage(book.cover_url),
@@ -252,8 +263,8 @@ function fillGenreOptions(selected) {
   const category = form.elements.category.value;
   const option = (value) => h("option", { value, text: value });
   const choices = category
-    ? groups[category].map(option)
-    : Object.entries(groups).map(([label, genres]) => h("optgroup", { label }, ...genres.map(option)));
+    ? alphabetical(groups[category]).map(option)
+    : Object.entries(groups).map(([label, genres]) => h("optgroup", { label }, ...alphabetical(genres).map(option)));
   form.elements.genre.replaceChildren(h("option", { value: "", text: "Not set" }), ...choices);
   setField("genre", selected);
 }
@@ -306,9 +317,10 @@ function openBookDialog(book) {
   $("#lookup-status").textContent = "";
   $("#lookup-q").value = "";
   $("#dialog-title").textContent = book ? "Edit book" : "Add book";
-  // Books still to review can use the search too: they arrive with little more than a title.
+  // The catalog search is always there, also for saved books. It only runs by
+  // itself for books still to review, which arrive with little more than a title.
   const needsDetails = Boolean(book && book.needs_review);
-  $("#lookup-form").hidden = Boolean(book) && !needsDetails;
+  $("#lookup-form").hidden = false;
   $("#delete-book").hidden = !book;
   picked = null;
   if (book) {
@@ -322,11 +334,15 @@ function openBookDialog(book) {
   $("#no-origin-detail").disabled = form.elements.origin.value === NO_ORIGIN;
   $("#readings-list").replaceChildren();
   if (book) book.readings.forEach(addReadingRow);
+  sagaToken++;
+  $("#detect-saga").disabled = false;
+  $("#saga-status").textContent = "";
+  updateWarnings();
   $("#book-dialog").showModal();
   (book ? form.elements.title : $("#lookup-q")).focus();
   // Books saved before Nobel marking existed get checked when they are opened.
+  if (book) $("#lookup-q").value = book.title;
   if (needsDetails) {
-    $("#lookup-q").value = book.title;
     searchCatalog();
   } else if (book && book.author && book.author_nobel === null) {
     lookUpAuthor(book.author);
@@ -347,7 +363,11 @@ function markDate(input) {
 
 function addReadingRow(reading = {}) {
   const dateInput = (field) => {
-    const input = h("input", { type: "date", value: reading[field] || "", "data-field": field, oninput: () => markDate(input) });
+    // The same limits the server enforces: nothing in the future or before 1900.
+    const input = h("input", {
+      type: "date", value: reading[field] || "", min: EARLIEST_DATE, max: today(),
+      "data-field": field, oninput: () => markDate(input),
+    });
     markDate(input);
     return input;
   };
@@ -355,13 +375,13 @@ function addReadingRow(reading = {}) {
   place.setAttribute("list", "place-options");
   const format = h("select", { "data-field": "format" },
     h("option", { value: "", text: "Not set" }),
-    ...state.meta.formats.map((value) => h("option", { value, text: value, selected: value === reading.format })));
+    ...alphabetical(state.meta.formats).map((value) => h("option", { value, text: value, selected: value === reading.format })));
   const row = h("div", { class: "reading-row" },
     h("label", {}, "Started", dateInput("started_on")),
     h("label", {}, "Finished", dateInput("finished_on")),
     h("label", {}, "Place", place),
     h("label", {}, "Format", format),
-    h("button", { type: "button", class: "ghost", text: "✕", "aria-label": "Remove this reading", onclick: () => row.remove() }));
+    h("button", { type: "button", class: "ghost", text: "✕", "aria-label": "Remove this reading", onclick: () => { row.remove(); updateWarnings(); } }));
   $("#readings-list").append(row);
   return row;
 }
@@ -419,8 +439,229 @@ async function pickResult(result) {
   $("#lookup-results").replaceChildren();
   form.elements.title.focus();
 
-  if (result.author) lookUpAuthor(result.author);
+  updateWarnings();
+  // One Wikidata lookup at a time: the author first, then the saga.
+  if (result.author) await lookUpAuthor(result.author);
   else $("#lookup-status").textContent = "";
+  if (!form.elements.saga.value) detectSaga(true);
+}
+
+// --- Warnings and sagas in the form -----------------------------------------
+
+// Warnings don't stop saving: they point out something that is probably a mistake.
+function updateWarnings() {
+  const notes = [];
+  const title = form.elements.title.value.trim();
+  if (title) {
+    const editing = state.editingBook ? state.editingBook.id : null;
+    const twin = state.books.find((book) => book.id !== editing && nameKey(book.title) === nameKey(title));
+    if (twin) notes.push(`“${twin.title}” is already in your library (${capitalize(twin.status)}). Saving adds it a second time.`);
+  }
+  if (form.elements.status.value === "read" && !readingsFromForm().some((reading) => reading.finished_on)) {
+    notes.push("Marked as Read without a finish date, so it won't appear in charts by month or year.");
+  }
+  const box = $("#form-warnings");
+  box.replaceChildren(...notes.map((text) => h("div", { text })));
+  box.hidden = !notes.length;
+}
+
+let sagaToken = 0;
+
+async function detectSaga(automatic) {
+  const title = form.elements.title.value.trim();
+  const status = $("#saga-status");
+  if (!title) {
+    status.textContent = "Add a title first.";
+    return;
+  }
+  const token = ++sagaToken;
+  const button = $("#detect-saga");
+  button.disabled = true;
+  status.textContent = "Looking for a saga…";
+  try {
+    const { saga, number } = await api(`/api/lookup/saga?title=${encodeURIComponent(title)}`);
+    if (token !== sagaToken) return;
+    // When it runs by itself, it never replaces a saga the user already typed.
+    if (!saga || (automatic && form.elements.saga.value)) {
+      status.textContent = automatic ? "" : "No saga found for this title. You can type it in.";
+      return;
+    }
+    setField("saga", saga);
+    if (number !== null) setField("saga_number", number);
+    status.textContent = number !== null
+      ? `Found: ${saga}, book ${formatSagaNumber(number)}. Check it before saving.`
+      : `Found the saga ${saga}. Its number wasn't found, so add it yourself.`;
+  } catch (error) {
+    if (token === sagaToken) status.textContent = automatic ? "" : `${error.message}. You can type the saga in.`;
+  } finally {
+    if (token === sagaToken) button.disabled = false;
+  }
+}
+
+function formatSagaNumber(number) {
+  return Number.isInteger(number) ? String(number) : number.toFixed(1);
+}
+
+function sagaText(book) {
+  if (!book.saga) return null;
+  return book.saga_number === null ? book.saga : `${book.saga} #${formatSagaNumber(book.saga_number)}`;
+}
+
+// --- Sagas page ------------------------------------------------------------
+
+function sagaGroups() {
+  const groups = new Map();
+  for (const book of state.books) {
+    if (!book.saga) continue;
+    const key = nameKey(book.saga);
+    if (!groups.has(key)) groups.set(key, { name: book.saga, books: [] });
+    groups.get(key).books.push(book);
+  }
+  const order = (book) => (book.saga_number === null ? Infinity : book.saga_number);
+  for (const group of groups.values()) {
+    group.books.sort((a, b) => (order(a) - order(b)) || a.title.localeCompare(b.title));
+  }
+  return [...groups.values()];
+}
+
+// Each saga's full list from Wikidata, by nameKey: the server's answer, or
+// { loading: true } or { error }. Kept while the page is open.
+const sagaCatalogs = new Map();
+let sagaCatalogsLoading = false;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function renderSagas() {
+  drawSagas();
+  loadSagaCatalogs();
+}
+
+// One saga at a time, with a pause after each real lookup, because Wikidata
+// refuses bursts. Lists saved on the server come back without asking Wikidata.
+async function loadSagaCatalogs() {
+  if (sagaCatalogsLoading) return;
+  sagaCatalogsLoading = true;
+  try {
+    for (const group of sagaGroups()) {
+      const key = nameKey(group.name);
+      if (sagaCatalogs.has(key)) continue;
+      const fresh = await fetchSagaCatalog(group.name, false);
+      if (fresh) await pause(800);
+    }
+  } finally {
+    sagaCatalogsLoading = false;
+  }
+}
+
+async function fetchSagaCatalog(name, refresh) {
+  const key = nameKey(name);
+  sagaCatalogs.set(key, { loading: true });
+  if (currentView() === "sagas") drawSagas();
+  let fresh = false;
+  try {
+    const params = new URLSearchParams({ name });
+    if (refresh) params.set("refresh", "1");
+    const info = await api(`/api/sagas/catalog?${params}`);
+    sagaCatalogs.set(key, info);
+    fresh = !info.cached;
+  } catch (error) {
+    sagaCatalogs.set(key, { error: error.message });
+  }
+  if (currentView() === "sagas") drawSagas();
+  return fresh;
+}
+
+// Your books, plus the saga's books you don't have, matched by number or title.
+function sagaRows(group, info) {
+  const rows = group.books.map((book) => ({ book, number: book.saga_number, title: book.title }));
+  if (info && info.books) {
+    const matched = new Set();
+    for (const member of info.books) {
+      const match = group.books.find((book) => !matched.has(book) && (
+        (member.number !== null && book.saga_number === member.number) || nameKey(book.title) === nameKey(member.title)));
+      if (match) matched.add(match);
+      else rows.push({ member, number: member.number, title: member.title });
+    }
+  }
+  const order = (row) => (row.number === null ? Infinity : row.number);
+  return rows.sort((a, b) => (order(a) - order(b)) || a.title.localeCompare(b.title));
+}
+
+function drawSagas() {
+  // In progress first, then not started, then finished.
+  const groups = sagaGroups().map((group) => {
+    const info = sagaCatalogs.get(nameKey(group.name));
+    const rows = sagaRows(group, info);
+    const read = rows.filter((row) => row.book && row.book.status === "read").length;
+    const next = rows.find((row) => row.book && row.book.status === "reading")
+      || rows.find((row) => !row.book || row.book.status === "pending");
+    const started = read > 0 || rows.some((row) => row.book && row.book.status === "reading");
+    const stage = read === rows.length ? 2 : started ? 0 : 1;
+    return { ...group, info, rows, read, next, stage };
+  }).sort((a, b) => (a.stage - b.stage) || a.name.localeCompare(b.name));
+
+  const finished = groups.filter((group) => group.stage === 2).length;
+  $("#sagas-summary").textContent = groups.length
+    ? `${num(groups.length)} ${groups.length === 1 ? "saga" : "sagas"} · ${num(finished)} finished`
+    : "";
+  $("#saga-list").replaceChildren(...groups.map(sagaCard));
+  $("#sagas-empty").hidden = groups.length > 0;
+}
+
+function sagaSource(group) {
+  const { info } = group;
+  const refresh = h("button", { type: "button", class: "ghost saga-refresh", text: "Refresh", onclick: () => fetchSagaCatalog(group.name, true) });
+  if (!info || info.loading) return h("p", { class: "saga-source", text: "Looking up this saga's other books…" });
+  if (info.error) return h("p", { class: "saga-source" }, `Couldn't reach Wikidata: ${info.error}. `, refresh);
+  if (!info.found || !info.books.length) {
+    return h("p", { class: "saga-source" }, "Wikidata doesn't list this saga's books yet, so only yours are shown. ", refresh);
+  }
+  return h("p", { class: "saga-source" }, `Missing books from Wikidata, checked ${info.fetched_at}. `, refresh);
+}
+
+async function addSagaBook(group, member) {
+  const authors = group.books.map((book) => book.author).filter(Boolean);
+  try {
+    await api("/api/books", "POST", {
+      title: member.title, status: "pending", saga: group.name, saga_number: member.number,
+      author: authors[0] || null, pub_year: member.year,
+    });
+    await refresh();
+    toast(`Added “${member.title}” as Pending.`);
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function sagaRow(group, row) {
+  const number = h("span", { class: "saga-number", text: row.number === null ? "–" : `#${formatSagaNumber(row.number)}` });
+  const isNext = row === group.next;
+  if (row.book) {
+    const label = capitalize(row.book.status);
+    return h("li", { class: `saga-book status-${row.book.status}` }, number,
+      h("button", { class: "book-title", text: row.book.title, onclick: () => openBookDialog(row.book) }),
+      h("span", { class: "saga-state", text: isNext ? `${label} · next` : label }));
+  }
+  const year = row.member.year ? ` (${row.member.year})` : "";
+  return h("li", { class: "saga-book missing" }, number,
+    h("span", { class: "saga-missing-title", text: `${row.title}${year}`, title: "Not in your library" }),
+    h("span", { class: "saga-state" }, isNext ? "Not yet yours · next " : "Not yet yours ",
+      h("button", { type: "button", class: "ghost saga-add", text: "Add", "aria-label": `Add ${row.title} as pending`, onclick: () => addSagaBook(group, row.member) })));
+}
+
+function sagaCard(group) {
+  const authors = [...new Set(group.books.map((book) => book.author).filter(Boolean))].join(", ");
+  const total = group.rows.length;
+  const nextTitle = group.next ? group.next.title + (group.next.book ? "" : " (not yet yours)") : "";
+  const count = `${num(group.read)} of ${num(total)} read` + (nextTitle ? ` · Next: ${nextTitle}` : "");
+  return h("article", { class: "card saga" },
+    h("div", { class: "saga-head" },
+      h("h3", { text: group.name }),
+      authors ? h("span", { class: "muted", text: authors }) : null),
+    h("div", { class: "saga-progress", role: "img", "aria-label": `${group.read} of ${total} read` },
+      h("div", { class: "saga-progress-bar", style: `width:${(group.read / total) * 100}%` })),
+    h("p", { class: "saga-count", text: count }),
+    h("ol", { class: "saga-books" }, ...group.rows.map((row) => sagaRow(group, row))),
+    sagaSource(group));
 }
 
 async function lookUpAuthor(name) {
@@ -582,12 +823,12 @@ function fillSelect(id, key, options, allLabel) {
 
 function fillFilterOptions() {
   const asOptions = (values) => values.map((value) => ({ value, label: value }));
-  const statuses = state.meta.statuses.map((value) => ({ value, label: capitalize(value) }));
+  const statuses = byLabel(state.meta.statuses.map((value) => ({ value, label: capitalize(value) })));
   fillSelect("#f-year", "year", asOptions(yearChoices()), "Any year");
   fillSelect("#f-status", "status", statuses, "All statuses");
-  fillSelect("#f-category", "category", asOptions(state.meta.categories), "All types");
-  fillSelect("#f-genre", "genre", asOptions(state.meta.genres), "All genres");
-  fillSelect("#f-country", "country", asOptions(state.meta.countries), "All countries");
+  fillSelect("#f-category", "category", asOptions(alphabetical(state.meta.categories)), "All types");
+  fillSelect("#f-genre", "genre", asOptions(alphabetical(state.meta.genres)), "All genres");
+  fillSelect("#f-country", "country", asOptions(alphabetical(state.meta.countries)), "All countries");
 }
 
 function filterQuery() {
@@ -743,14 +984,14 @@ function choiceSelect(label, value, options, onchange) {
 
 function widgetEditor(widget) {
   const save = (changes) => saveWidget(widget, changes);
-  const parts = [choiceSelect("Chart", widget.kind, CHART_KINDS, (kind) => changeKind(widget, kind))];
+  const parts = [choiceSelect("Chart", widget.kind, byLabel(CHART_KINDS), (kind) => changeKind(widget, kind))];
   if (widget.kind !== "values") {
-    parts.push(choiceSelect("Measure", widget.metric, state.meta.metrics, (metric) => save({ metric })));
+    parts.push(choiceSelect("Measure", widget.metric, byLabel(state.meta.metrics), (metric) => save({ metric })));
   }
   const dimensions = widget.kind === "values"
     ? state.meta.dimensions.filter((dimension) => COMPARABLE_KINDS.includes(dimension.kind))
     : state.meta.dimensions;
-  parts.push(choiceSelect("Group by", widget.dimension, dimensions, (dimension) => (
+  parts.push(choiceSelect("Group by", widget.dimension, byLabel(dimensions), (dimension) => (
     widget.kind === "values" ? changeValuesDimension(widget, dimension) : save({ dimension }))));
 
   if (widget.kind === "years") {
@@ -779,7 +1020,7 @@ function widgetEditor(widget) {
 async function valueChoices(dimension) {
   const params = new URLSearchParams({ dimension, metric: "books" });
   const { rows } = await api(`/api/stats?${params}`);
-  return rows.map((row) => ({ id: String(row.key), label: row.label }));
+  return byLabel(rows.map((row) => ({ id: String(row.key), label: String(row.label) })));
 }
 
 async function changeKind(widget, kind) {
@@ -1274,16 +1515,27 @@ function wire() {
   $("#lookup-form").addEventListener("submit", runLookup);
   form.addEventListener("submit", saveBook);
   form.elements.status.addEventListener("change", prefillDates);
+  form.elements.pub_year.max = new Date().getFullYear();
   form.elements.category.addEventListener("change", () => fillGenreOptions(form.elements.genre.value));
   form.elements.genre.addEventListener("change", genreChanged);
   form.elements.origin.addEventListener("change", originChanged);
-  $("#no-origin-detail").addEventListener("change", (event) => setDetailNone(event.target.checked));
+  $("#no-origin-detail").addEventListener("change", (event) => {
+    setDetailNone(event.target.checked);
+    // No one to name usually means no origin at all, unless Gift or Recommendation was already chosen.
+    if (event.target.checked && !form.elements.origin.value) {
+      setField("origin", NO_ORIGIN);
+      originChanged();
+    }
+  });
   form.elements.author.addEventListener("change", authorChanged);
   form.elements.title.addEventListener("change", titleChanged);
   form.elements.author_nobel.addEventListener("change", (event) => { nobelState = event.target.checked; });
   $("#delete-book").addEventListener("click", deleteBook);
   $("#add-widget").addEventListener("click", addWidget);
-  $("#add-reading").addEventListener("click", () => addReadingRow());
+  $("#add-reading").addEventListener("click", () => { addReadingRow(); updateWarnings(); });
+  $("#detect-saga").addEventListener("click", () => detectSaga(false));
+  form.addEventListener("input", updateWarnings);
+  form.addEventListener("change", updateWarnings);
 
   $("#lib-query").addEventListener("input", (event) => { state.libQuery = event.target.value; renderLibrary(); });
   $("#lib-sort").addEventListener("change", (event) => { state.libSort = event.target.value; renderLibrary(); });

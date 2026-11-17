@@ -12,6 +12,7 @@
     <nav>
       <a href="#library" data-view="library">Library</a>
       <a href="#dashboard" data-view="dashboard">Dashboard</a>
+      <a href="#sagas" data-view="sagas">Sagas</a>
     </nav>
     <button id="add-book" class="primary">Add book</button>
     <button id="sync-kobo">Sync Kobo</button>
@@ -21,12 +22,12 @@
     <section id="library" hidden>
       <div class="toolbar">
         <div id="status-tabs" class="tabs" role="group" aria-label="Filter by status"></div>
-        <input id="lib-query" type="search" placeholder="Filter by title or author" aria-label="Filter by title or author">
+        <input id="lib-query" type="search" placeholder="Filter by title, author or saga" aria-label="Filter by title, author or saga">
         <select id="lib-sort" aria-label="Sort books">
-          <option value="added">Recently added</option>
+          <option value="author">Author</option>
+          <option value="added" selected>Recently added</option>
           <option value="finished">Recently finished</option>
           <option value="title">Title</option>
-          <option value="author">Author</option>
         </select>
       </div>
       <p id="lib-summary" class="muted"></p>
@@ -45,6 +46,12 @@
       </div>
       <div id="kpis" class="kpis"></div>
       <div id="widgets" class="widgets"></div>
+    </section>
+
+    <section id="sagas" hidden>
+      <p id="sagas-summary" class="muted"></p>
+      <div id="saga-list" class="sagas"></div>
+      <div id="sagas-empty" class="empty" hidden>No sagas yet. Open a book and fill in its saga, or press Detect saga, and it will appear here.</div>
     </section>
   </main>
 
@@ -66,10 +73,11 @@
       <label>Author <input name="author" placeholder=" "></label>
       <label>Status
         <select name="status">
-          <option value="pending">Pending</option>
-          <option value="reading">Reading</option>
-          <option value="read">Read</option>
+          <!-- Alphabetical, as the user asked. New books still start as Pending. -->
           <option value="abandoned">Abandoned</option>
+          <option value="pending" selected>Pending</option>
+          <option value="read">Read</option>
+          <option value="reading">Reading</option>
         </select>
       </label>
       <label>Pages <input name="pages" type="number" min="1" placeholder=" "></label>
@@ -82,6 +90,12 @@
       </label>
       <label>Genre <select name="genre"></select></label>
       <label>Language <select name="language"></select></label>
+      <div class="wide saga-fields">
+        <label>Saga <input name="saga" list="saga-options"></label>
+        <label>Number in saga <input name="saga_number" type="number" min="0.1" max="1000" step="0.1"></label>
+        <button type="button" id="detect-saga">Detect saga</button>
+      </div>
+      <p id="saga-status" class="muted wide saga-status-line" role="status"></p>
       <label>Author's country <input name="country" list="country-options" placeholder=" "></label>
       <label class="check"><input name="author_nobel" type="checkbox"> Author won a Nobel Prize</label>
       <label>Publication year <input name="pub_year" type="number" min="0" placeholder=" "></label>
@@ -90,8 +104,8 @@
         <select name="origin">
           <option value="">Not set</option>
           <option value="gift">Gift</option>
-          <option value="recommendation">Recommendation</option>
           <option value="none">None</option>
+          <option value="recommendation">Recommendation</option>
         </select>
       </label>
       <div class="origin-detail">
@@ -105,8 +119,10 @@
         </div>
         <div id="readings-list"></div>
       </div>
-      <label class="wide">Most relevant phrase <textarea name="quote" rows="2" placeholder=" "></textarea></label>
-      <label class="wide">Notes <textarea name="notes" rows="2" placeholder=" "></textarea></label>
+      <!-- Optional, so no placeholder: they aren't highlighted when empty. -->
+      <label class="wide">Most relevant phrase <textarea name="quote" rows="2"></textarea></label>
+      <label class="wide">Notes <textarea name="notes" rows="2"></textarea></label>
+      <div id="form-warnings" class="form-warnings wide" role="status" hidden></div>
       <p id="form-error" class="error wide" role="alert" hidden></p>
       <div class="form-actions wide">
         <button type="button" id="delete-book" class="danger" hidden>Delete</button>
@@ -114,6 +130,7 @@
       </div>
     </form>
     <datalist id="country-options"></datalist>
+    <datalist id="saga-options"></datalist>
     <datalist id="place-options"></datalist>
     <datalist id="origin-options"></datalist>
   </dialog>

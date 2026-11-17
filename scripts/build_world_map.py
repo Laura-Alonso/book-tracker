@@ -60,6 +60,12 @@ OFF_MAP = {
     "Oceania": ["Kiribati", "Marshall Islands", "Micronesia", "Nauru", "Palau", "Samoa", "Tonga", "Tuvalu"],
 }
 
+# Overseas parts left off a country's outline, so it shades only where readers
+# expect it. France's outline includes French Guiana, in South America.
+OVERSEAS = {
+    "FRA": lambda lon, lat: lon < -20,
+}
+
 # Equal Earth projection (Šavrič, Patterson and Jenny, 2018).
 A1, A2, A3, A4 = 1.340264, -0.081106, 0.000893, 0.003796
 M = math.sqrt(3) / 2
@@ -97,7 +103,12 @@ def main():
     kept = [f for f in source["features"] if f["properties"]["CONTINENT"] in CONTINENTS]
     projected = []
     for feature in kept:
-        shapes = [[project(lon, lat) for lon, lat in ring] for ring in rings(feature["geometry"])]
+        overseas = OVERSEAS.get(feature["properties"]["ADM0_A3"])
+        kept_rings = [
+            ring for ring in rings(feature["geometry"])
+            if not (overseas and overseas(*ring[0]))
+        ]
+        shapes = [[project(lon, lat) for lon, lat in ring] for ring in kept_rings]
         projected.append((feature["properties"], shapes))
     top = max(y for _, shapes in projected for ring in shapes for _, y in ring)
     bottom = min(y for _, shapes in projected for ring in shapes for _, y in ring)
