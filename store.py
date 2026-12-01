@@ -28,7 +28,7 @@ NO_ORIGIN = "none"
 ORIGINS = ("gift", "recommendation", NO_ORIGIN)
 FORMATS = ("Paper", "Ebook", "Audiobook")
 MAX_READINGS = 100
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 SAGA_CATALOG_DAYS = 30
 
 BOOK_COLUMNS = (
@@ -189,6 +189,18 @@ CREATE TABLE saga_catalog (
     fetched_at TEXT NOT NULL
 );
 PRAGMA user_version = 9;
+COMMIT;
+"""
+
+# Saga numbers became whole numbers. Decimals round down, so a 0.5 prequel
+# becomes 0 and still comes first. Saved saga lists are dropped so they are
+# fetched again under the same rule.
+MIGRATE_9_TO_10 = """
+BEGIN;
+UPDATE books SET saga_number = CAST(saga_number AS INTEGER) WHERE saga_number IS NOT NULL;
+UPDATE books SET saga_number = 0 WHERE saga_number < 0;
+DELETE FROM saga_catalog;
+PRAGMA user_version = 10;
 COMMIT;
 """
 
@@ -383,6 +395,9 @@ def init_db(conn):
         version = 8
     if version == 8:
         conn.executescript(MIGRATE_8_TO_9)
+        version = 9
+    if version == 9:
+        conn.executescript(MIGRATE_9_TO_10)
 
 
 def backup_if_upgrading(path):
@@ -565,16 +580,21 @@ def clean_book(data):
 
 
 def _saga_number(data):
+    """A whole number, as the user asked: 0 for a prequel, then 1, 2, 3…"""
     value = data.get("saga_number")
     if value is None or value == "":
         return None
+    if isinstance(value, bool):
+        raise ValidationError("The number in the saga must be a whole number, like 3")
     try:
-        number = float(str(value).replace(",", "."))
+        number = float(str(value).strip().replace(",", "."))
     except ValueError:
-        raise ValidationError("The number in the saga must be a number, like 3 or 2.5")
-    if not 0 < number <= 1000:
-        raise ValidationError("The number in the saga must be between 0.1 and 1000")
-    return round(number, 1)
+        raise ValidationError("The number in the saga must be a whole number, like 3")
+    if number != int(number):
+        raise ValidationError("The number in the saga must be a whole number, like 3")
+    if not 0 <= number <= 1000:
+        raise ValidationError("The number in the saga must be between 0 and 1000")
+    return int(number)
 
 
 # --- Books ----------------------------------------------------------------
@@ -671,6 +691,113 @@ def delete_book(conn, book_id):
     conn.commit()
     if cursor.rowcount == 0:
         raise NotFound("Book not found")
+
+
+# --- Several books at once ------------------------------------------------
+
+MAX_BATCH = 5000
+# Kept well under SQLite's limit on "?" placeholders in one statement.
+ID_CHUNK = 500
+BATCH_STATUSES = ("read", "reading", "pending")
+
+
+class BatchError(ValidationError):
+    """Some books in a batch break a rule. Lists them, and nothing is saved."""
+
+    def __init__(self, message, problems):
+        super().__init__(message)
+        self.problems = problems
+
+
+def _book_ids(data):
+    ids = data.get("ids") if isinstance(data, dict) else None
+    if not isinstance(ids, list) or not ids or not all(type(i) is int for i in ids):
+        raise ValidationError("Choose at least one book")
+    if len(ids) > MAX_BATCH:
+        raise ValidationError("Choose at most {} books at a time".format(MAX_BATCH))
+    return list(dict.fromkeys(ids))
+
+
+def _chunks(ids):
+    for start in range(0, len(ids), ID_CHUNK):
+        chunk = ids[start:start + ID_CHUNK]
+        yield chunk, ", ".join("?" for _ in chunk)
+
+
+def _books_by_id(conn, ids):
+    books = []
+    for chunk, marks in _chunks(ids):
+        rows = conn.execute("SELECT * FROM books WHERE id IN ({})".format(marks), chunk)
+        books.extend(dict(row) for row in rows)
+    if len(books) != len(ids):
+        raise NotFound("Some of these books no longer exist. Reload the page and try again.")
+    by_id = {book["id"]: book for book in _attach_readings(conn, books)}
+    return [by_id[book_id] for book_id in ids]
+
+
+def _readings_for_status(book, status, finished_on):
+    """The same date changes as the status menu on a single book."""
+    readings = [dict(reading) for reading in book["readings"]]
+    unfinished = next((reading for reading in readings if not reading["finished_on"]), None)
+    # Without a date, Read leaves the readings alone, like the Kobo sync does.
+    if status == "read" and finished_on:
+        if unfinished:
+            unfinished["finished_on"] = finished_on
+        elif not readings:
+            readings.append({"finished_on": finished_on})
+    # Going back to Reading on a finished book starts a re-read.
+    if status == "reading" and not unfinished:
+        readings.append({"started_on": date.today().isoformat()})
+    # Pending keeps every date: they are a record of past readings.
+    return readings
+
+
+def set_status_of_books(conn, data):
+    """Give several books one status. Either every book changes or none does."""
+    ids = _book_ids(data)
+    status = data.get("status")
+    if status not in BATCH_STATUSES:
+        raise ValidationError("Choose Read, Reading or Pending")
+    finished_on = _date(data, "finished_on") if status == "read" else None
+
+    changes, problems, unchanged = [], [], 0
+    for book in _books_by_id(conn, ids):
+        if book["status"] == status:
+            unchanged += 1
+            continue
+        try:
+            readings = clean_readings(_readings_for_status(book, status, finished_on))
+            _check_readings_after_publication(book, readings)
+            dates_changed = readings != clean_readings(book["readings"])
+        except ValidationError as error:
+            problems.append({"id": book["id"], "title": book["title"], "error": str(error)})
+            continue
+        changes.append((book["id"], readings if dates_changed else None))
+
+    if problems:
+        noun = "book breaks" if len(problems) == 1 else "books break"
+        raise BatchError("{} {} a date rule, so nothing was changed".format(len(problems), noun), problems)
+
+    # A quick status change keeps the To review mark, as it does for one book.
+    with conn:
+        for book_id, readings in changes:
+            conn.execute("UPDATE books SET status = ? WHERE id = ?", (status, book_id))
+            if readings is not None:
+                _save_readings(conn, book_id, readings)
+    return {"updated": len(changes), "unchanged": unchanged}
+
+
+def delete_books(conn, data):
+    """Delete several books, all of them or none."""
+    ids = _book_ids(data)
+    with conn:
+        deleted = 0
+        for chunk, marks in _chunks(ids):
+            deleted += conn.execute("DELETE FROM books WHERE id IN ({})".format(marks), chunk).rowcount
+        if deleted != len(ids):
+            # Raising inside the block rolls the deletions back.
+            raise NotFound("Some of these books no longer exist, so nothing was deleted. Reload the page and try again.")
+    return {"deleted": deleted}
 
 
 # --- Kobo sync ------------------------------------------------------------
@@ -783,7 +910,7 @@ def save_saga_catalog(conn, name, data):
 
 # --- Widgets --------------------------------------------------------------
 
-WIDGET_KINDS = ("chart", "years", "values")
+WIDGET_KINDS = ("chart", "years", "values", "calendar")
 COMPARABLE_KINDS = ("category", "map")
 
 
@@ -988,6 +1115,45 @@ def summary(conn, filters, extra=None):
         params,
     ).fetchone()
     return dict(row)
+
+
+CALENDAR_FILTERS = ("category", "genre", "country")
+
+
+def reading_calendar(conn, year, filters):
+    """Readings that touch a year, with start and end days, for the reading calendar.
+
+    The calendar has its own year, so the dashboard's year and status filters
+    don't apply. A book still being read runs up to today.
+    """
+    year = str(year)
+    if not re.fullmatch(r"\d{4}", year):
+        raise ValidationError("Choose a year for the reading calendar")
+    first, last = "{}-01-01".format(year), "{}-12-31".format(year)
+    where, params = _filter_clause({key: filters[key] for key in CALENDAR_FILTERS if filters.get(key)})
+    rows = conn.execute(
+        """
+        SELECT b.id AS book_id, b.title, b.author, r.id AS reading_id, r.started_on, r.finished_on
+        FROM books b JOIN readings r ON r.book_id = b.id
+        WHERE r.started_on IS NOT NULL AND r.started_on <= ?
+          AND (r.finished_on >= ? OR (r.finished_on IS NULL AND b.status = 'reading'))
+          AND """ + where + """
+        ORDER BY r.started_on, r.id
+        """,
+        [last, first] + params,
+    ).fetchall()
+    today = date.today().isoformat()
+    readings = [{
+        "book_id": row["book_id"], "reading_id": row["reading_id"], "title": row["title"],
+        "author": row["author"], "start": row["started_on"],
+        "end": row["finished_on"] or today, "ongoing": row["finished_on"] is None,
+    } for row in rows]
+    without_start = conn.execute(
+        "SELECT COUNT(*) FROM books b JOIN readings r ON r.book_id = b.id"
+        " WHERE r.started_on IS NULL AND r.finished_on BETWEEN ? AND ? AND " + where,
+        [first, last] + params,
+    ).fetchone()[0]
+    return {"kind": "calendar", "year": year, "readings": readings, "without_start": without_start}
 
 
 def compare_years(conn, dimension, metric, years, filters):

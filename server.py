@@ -118,6 +118,7 @@ GET_ROUTES = {
     "/api/stats": _stats,
     "/api/compare/years": _compare_years,
     "/api/compare/values": _compare_values,
+    "/api/calendar": lambda conn, query: store.reading_calendar(conn, query.get("year", ""), _filters(query)),
     "/api/summary": lambda conn, query: store.summary(conn, _filters(query)),
     "/api/lookup/search": _search,
     "/api/lookup/author": _author,
@@ -127,6 +128,9 @@ GET_ROUTES = {
 }
 POST_ROUTES = {
     "/api/books": store.create_book,
+    # One request for the whole selection, so it succeeds or fails as one.
+    "/api/books/batch/status": store.set_status_of_books,
+    "/api/books/batch/delete": store.delete_books,
     "/api/kobo/apply": store.kobo_apply,
     "/api/widgets": store.create_widget,
 }
@@ -175,6 +179,8 @@ class Handler(BaseHTTPRequestHandler):
         conn = store.connect(self.db_path)
         try:
             handler(conn)
+        except store.BatchError as error:
+            self._json(400, {"error": str(error), "problems": error.problems})
         except (store.ValidationError, BadRequest) as error:
             self._json(400, {"error": str(error)})
         except store.NotFound as error:
@@ -200,10 +206,13 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, route(conn, query))
 
     def _handle_post(self, conn):
-        route = POST_ROUTES.get(urlsplit(self.path).path)
+        path = urlsplit(self.path).path
+        route = POST_ROUTES.get(path)
         if route is None:
             raise store.NotFound("Not found")
-        self._json(201, route(conn, self._body()))
+        # Batch actions change existing books rather than create anything.
+        created = not path.startswith("/api/books/batch/")
+        self._json(201 if created else 200, route(conn, self._body()))
 
     def _handle_put(self, conn):
         path = urlsplit(self.path).path

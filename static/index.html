@@ -30,7 +30,17 @@
           <option value="title">Title</option>
         </select>
       </div>
-      <p id="lib-summary" class="muted"></p>
+      <div class="lib-head">
+        <!-- Selects only the books in the current view. -->
+        <label class="select-all"><input id="select-all" type="checkbox"> Select all</label>
+        <p id="lib-summary" class="muted"></p>
+      </div>
+      <div id="selection-bar" class="selection-bar" role="region" aria-label="Selected books" hidden>
+        <span id="selection-count" role="status"></span>
+        <button type="button" id="batch-status">Change status</button>
+        <button type="button" id="batch-delete" class="danger">Delete</button>
+        <button type="button" id="batch-clear" class="ghost push-right">Clear selection</button>
+      </div>
       <ul id="book-list" class="book-list"></ul>
       <div id="lib-empty" class="empty" hidden></div>
     </section>
@@ -92,7 +102,7 @@
       <label>Language <select name="language"></select></label>
       <div class="wide saga-fields">
         <label>Saga <input name="saga" list="saga-options"></label>
-        <label>Number in saga <input name="saga_number" type="number" min="0.1" max="1000" step="0.1"></label>
+        <label>Number in saga <input name="saga_number" type="number" min="0" max="1000" step="1"></label>
         <button type="button" id="detect-saga">Detect saga</button>
       </div>
       <p id="saga-status" class="muted wide saga-status-line" role="status"></p>
@@ -148,6 +158,32 @@
       <button type="button" id="kobo-none">Select none</button>
       <button type="button" id="kobo-apply" class="primary push-right">Apply selected</button>
     </div>
+  </dialog>
+
+  <dialog id="batch-dialog">
+    <div class="dialog-head">
+      <h2 id="batch-title">Change status</h2>
+      <button type="button" id="batch-close" class="ghost" aria-label="Close">✕</button>
+    </div>
+    <form id="batch-form" class="batch-form">
+      <fieldset>
+        <legend>New status</legend>
+        <!-- Alphabetical, as the user asked. -->
+        <label><input type="radio" name="status" value="pending" required> Pending</label>
+        <label><input type="radio" name="status" value="read"> Read</label>
+        <label><input type="radio" name="status" value="reading"> Reading</label>
+      </fieldset>
+      <div id="batch-date" class="batch-date" hidden>
+        <label>Finish date for all of them <input type="date" name="finished_on" min="1900-01-01"></label>
+        <button type="button" id="batch-today">Today</button>
+      </div>
+      <p id="batch-hint" class="muted" role="status"></p>
+      <div id="batch-problems" class="batch-problems" role="alert" hidden></div>
+      <div class="form-actions">
+        <button type="button" id="batch-skip" hidden>Leave these out and apply to the rest</button>
+        <button type="submit" class="primary push-right">Apply</button>
+      </div>
+    </form>
   </dialog>
 
   <div id="tip" class="tip" hidden></div>

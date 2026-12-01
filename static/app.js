@@ -12,6 +12,9 @@ const state = {
   libStatus: "all",
   libQuery: "",
   libSort: "added",
+  // Ids of the checked books. Always a subset of the books in view.
+  selected: new Set(),
+  visibleIds: [],
   tableOpen: new Set(),
   editOpen: new Set(),
   editingBook: null,
@@ -58,7 +61,12 @@ async function api(path, method = "GET", body) {
   }
   const response = await fetch(path, options);
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "Request failed");
+  if (!response.ok) {
+    const error = new Error(data.error || "Request failed");
+    // Batch actions list the books that broke a rule.
+    error.problems = data.problems || [];
+    throw error;
+  }
   return data;
 }
 
@@ -151,11 +159,155 @@ function renderLibrary() {
   const pages = visible.reduce((sum, book) => sum + (book.pages || 0), 0);
   const noun = visible.length === 1 ? "book" : "books";
   $("#lib-summary").textContent = visible.length ? `${num(visible.length)} ${noun} · ${num(pages)} pages` : "";
+  // Books that leave the view are unchecked, so an action never reaches a book you can't see.
+  state.visibleIds = visible.map((book) => book.id);
+  const inView = new Set(state.visibleIds);
+  for (const id of state.selected) if (!inView.has(id)) state.selected.delete(id);
   $("#book-list").replaceChildren(...visible.map(bookRow));
+  updateSelection();
 
   const empty = $("#lib-empty");
   empty.hidden = visible.length > 0;
   empty.textContent = state.books.length ? "No books match this view." : "Your library is empty. Add your first book to get started.";
+}
+
+// --- Selecting several books ---------------------------------------------------
+
+function selectedBooks() {
+  return state.books.filter((book) => state.selected.has(book.id));
+}
+
+function updateSelection() {
+  const count = state.selected.size;
+  const all = $("#select-all");
+  all.disabled = !state.visibleIds.length;
+  all.checked = count > 0 && count === state.visibleIds.length;
+  all.indeterminate = count > 0 && count < state.visibleIds.length;
+  $("#selection-bar").hidden = count === 0;
+  $("#selection-count").textContent = `${num(count)} selected`;
+  document.querySelectorAll("#book-list .book").forEach((row) => {
+    row.classList.toggle("selected", state.selected.has(Number(row.dataset.id)));
+  });
+}
+
+function toggleBook(id, checked) {
+  if (checked) state.selected.add(id);
+  else state.selected.delete(id);
+  updateSelection();
+}
+
+function selectAllVisible(checked) {
+  for (const id of state.visibleIds) {
+    if (checked) state.selected.add(id);
+    else state.selected.delete(id);
+  }
+  document.querySelectorAll("#book-list .book-check").forEach((box) => { box.checked = checked; });
+  updateSelection();
+}
+
+function clearSelection() {
+  state.selected.clear();
+  renderLibrary();
+}
+
+// "“A”, “B”, “C” and 9 more", so a confirmation shows what it is about.
+function someTitles(books, shown = 3) {
+  const names = books.slice(0, shown).map((book) => `“${book.title}”`).join(", ");
+  return books.length > shown ? `${names} and ${num(books.length - shown)} more` : names;
+}
+
+async function deleteSelected() {
+  const books = selectedBooks();
+  if (!books.length) return;
+  const question = books.length === 1
+    ? `Delete “${books[0].title}”? This can't be undone.`
+    : `Delete ${num(books.length)} books? This can't be undone.\n\n${someTitles(books)}.`;
+  if (!confirm(question)) return;
+  try {
+    const { deleted } = await api("/api/books/batch/delete", "POST", { ids: books.map((book) => book.id) });
+    state.selected.clear();
+    toast(`Deleted ${num(deleted)} ${deleted === 1 ? "book" : "books"}.`);
+  } catch (error) {
+    toast(error.message);
+  }
+  await refresh();
+}
+
+const batchForm = $("#batch-form");
+const BATCH_HINTS = {
+  read: "Fills in the finish date of each book's unfinished reading, or adds a reading to books with none. Leave it empty to change only the status, but books without a finish date don't appear in charts by month or year.",
+  reading: "Books without an unfinished reading get one starting today.",
+  pending: "Start and finish dates are kept, as a record of past readings.",
+};
+
+function openBatchDialog() {
+  const count = state.selected.size;
+  if (!count) return;
+  batchForm.reset();
+  batchForm.elements.finished_on.max = today();
+  $("#batch-title").textContent = `Change status of ${num(count)} ${count === 1 ? "book" : "books"}`;
+  showBatchProblems([]);
+  batchStatusChanged();
+  $("#batch-dialog").showModal();
+}
+
+function batchStatusChanged() {
+  const status = batchForm.elements.status.value;
+  $("#batch-date").hidden = status !== "read";
+  const already = selectedBooks().filter((book) => book.status === status).length;
+  const notes = [BATCH_HINTS[status]];
+  if (already) notes.push(`${num(already)} already ${already === 1 ? "has" : "have"} this status and won't change.`);
+  $("#batch-hint").textContent = status ? notes.join(" ") : "";
+  showBatchProblems([]);
+}
+
+let batchProblems = [];
+
+function showBatchProblems(problems, message) {
+  batchProblems = problems;
+  const box = $("#batch-problems");
+  box.hidden = !problems.length;
+  $("#batch-skip").hidden = !problems.length || problems.length >= state.selected.size;
+  if (!problems.length) return box.replaceChildren();
+  const shown = 8;
+  const items = problems.slice(0, shown).map((problem) =>
+    h("li", {}, h("strong", { text: problem.title }), ` · ${problem.error}`));
+  if (problems.length > shown) items.push(h("li", { text: `and ${num(problems.length - shown)} more` }));
+  box.replaceChildren(h("p", { text: message }), h("ul", {}, ...items));
+}
+
+function showBatchError(message) {
+  showBatchProblems([]);
+  const box = $("#batch-problems");
+  box.replaceChildren(h("p", { text: message }));
+  box.hidden = false;
+}
+
+async function applyBatchStatus(event) {
+  if (event) event.preventDefault();
+  const status = batchForm.elements.status.value;
+  const body = { ids: [...state.selected], status };
+  if (status === "read" && batchForm.elements.finished_on.value) body.finished_on = batchForm.elements.finished_on.value;
+  try {
+    const { updated, unchanged } = await api("/api/books/batch/status", "POST", body);
+    $("#batch-dialog").close();
+    state.selected.clear();
+    const kept = unchanged ? `, ${num(unchanged)} already had it` : "";
+    toast(`Marked ${num(updated)} as ${capitalize(status)}${kept}.`);
+    await refresh();
+  } catch (error) {
+    if (error.problems && error.problems.length) showBatchProblems(error.problems, `${error.message}:`);
+    else showBatchError(error.message);
+  }
+}
+
+// Unchecks the books that broke a rule and tries again with the rest.
+async function skipBatchProblems() {
+  for (const problem of batchProblems) state.selected.delete(problem.id);
+  renderLibrary();
+  const count = state.selected.size;
+  $("#batch-title").textContent = `Change status of ${num(count)} ${count === 1 ? "book" : "books"}`;
+  await applyBatchStatus();
 }
 
 function inCurrentTab(book) {
@@ -195,7 +347,16 @@ function bookRow(book) {
     onchange: (event) => changeStatus(book, event.target.value),
   }, ...alphabetical(state.meta.statuses).map((status) => h("option", { value: status, text: capitalize(status), selected: status === book.status })));
 
-  return h("li", { class: "book" },
+  const check = h("input", {
+    type: "checkbox",
+    class: "book-check",
+    checked: state.selected.has(book.id),
+    "aria-label": `Select ${book.title}`,
+    onchange: (event) => toggleBook(book.id, event.target.checked),
+  });
+
+  return h("li", { class: "book", "data-id": String(book.id) },
+    check,
     coverImage(book.cover_url),
     h("div", {},
       h("button", { class: "book-title", text: book.title, onclick: () => openBookDialog(book) }),
@@ -498,8 +659,9 @@ async function detectSaga(automatic) {
   }
 }
 
+// Saga numbers are whole numbers. Math.trunc covers anything older that still has a decimal.
 function formatSagaNumber(number) {
-  return Number.isInteger(number) ? String(number) : number.toFixed(1);
+  return String(Math.trunc(number));
 }
 
 function sagaText(book) {
@@ -897,6 +1059,7 @@ const CHART_KINDS = [
   { id: "chart", label: "Breakdown" },
   { id: "years", label: "Compare two years" },
   { id: "values", label: "Compare two values" },
+  { id: "calendar", label: "Reading calendar" },
 ];
 const COMPARABLE_KINDS = ["category", "map"];
 const isComparison = (widget) => widget.kind === "years" || widget.kind === "values";
@@ -906,7 +1069,18 @@ function yearChoices() {
   return [...new Set([current, ...state.meta.years])].sort().reverse();
 }
 
+// Each reading calendar shows one year, the current one unless another is picked on the card.
+const calendarYears = new Map();
+const calendarYear = (widget) => calendarYears.get(widget.id) || String(new Date().getFullYear());
+
 function widgetRequest(widget, filters) {
+  if (widget.kind === "calendar") {
+    const params = new URLSearchParams(filters);
+    params.delete("year");
+    params.delete("status");
+    params.set("year", calendarYear(widget));
+    return api(`/api/calendar?${params}`);
+  }
   const params = new URLSearchParams(filters);
   params.set("dimension", widget.dimension);
   params.set("metric", widget.metric);
@@ -920,6 +1094,7 @@ function widgetRequest(widget, filters) {
 }
 
 function widgetTitle(widget, data) {
+  if (widget.kind === "calendar") return "Reading calendar";
   if (widget.kind === "values") {
     const [a, b] = data ? data.series : widget.options.values;
     return `${a} vs ${b}`;
@@ -933,7 +1108,8 @@ function widgetTitle(widget, data) {
 function widgetCard(widget) {
   const data = state.stats.get(widget.id);
   const index = state.widgets.indexOf(widget);
-  const isFull = data.kind === "map" || (data.kind === "ordered" && data.rows.length > FULL_WIDTH_FROM)
+  const isFull = data.kind === "map" || data.kind === "calendar"
+    || (data.kind === "ordered" && data.rows.length > FULL_WIDTH_FROM)
     || (data.kind === "years" && data.rows.length > TOP_BARS);
   const showingTable = state.tableOpen.has(widget.id);
   const title = widgetTitle(widget, data);
@@ -958,6 +1134,7 @@ function widgetCard(widget) {
 }
 
 function cardNote(data) {
+  if (data.kind === "calendar") return null;
   if (data.kind === "values") {
     return h("p", { class: "card-note", text: "Each measure has its own scale, so compare the two bars within a row." });
   }
@@ -985,6 +1162,8 @@ function choiceSelect(label, value, options, onchange) {
 function widgetEditor(widget) {
   const save = (changes) => saveWidget(widget, changes);
   const parts = [choiceSelect("Chart", widget.kind, byLabel(CHART_KINDS), (kind) => changeKind(widget, kind))];
+  // The calendar draws readings by their dates, so it has nothing else to choose.
+  if (widget.kind === "calendar") return h("div", { class: "card-edit" }, ...parts);
   if (widget.kind !== "values") {
     parts.push(choiceSelect("Measure", widget.metric, byLabel(state.meta.metrics), (metric) => save({ metric })));
   }
@@ -1052,7 +1231,9 @@ async function changeValuesDimension(widget, dimension, kind = "values") {
 function drawWidgetBody(widget) {
   const data = state.stats.get(widget.id);
   const body = document.querySelector(`#widget-${widget.id} .card-body`);
-  if (isComparison(widget)) {
+  if (widget.kind === "calendar") {
+    body.replaceChildren(calendarView(data, widget, body.clientWidth || 900));
+  } else if (isComparison(widget)) {
     body.replaceChildren(state.tableOpen.has(widget.id) ? compareTable(data) : compareChart(data));
   } else if (!data.rows.length) {
     body.replaceChildren(h("div", { class: "chart-empty", text: "No data for this selection." }));
@@ -1109,10 +1290,14 @@ function addWidget() {
 // --- Charts ----------------------------------------------------------------
 
 function showTip(x, y, row, metric) {
-  const tip = $("#tip");
   const value = row.value === null ? "No data" : `${formatValue(row.value, metric)} ${metricUnit(row.value, metric)}`;
   const share = row.share === undefined ? null : h("span", { class: "tip-share", text: `${shareText(row.share)} of the total` });
-  tip.replaceChildren(...[h("strong", { text: value }), row.label, share].filter(Boolean));
+  showTipContent(x, y, [h("strong", { text: value }), row.label, share].filter(Boolean));
+}
+
+function showTipContent(x, y, children) {
+  const tip = $("#tip");
+  tip.replaceChildren(...children);
   tip.hidden = false;
   const box = tip.getBoundingClientRect();
   const left = Math.min(x + 14, window.innerWidth - box.width - 8);
@@ -1429,6 +1614,172 @@ function mapChart(data, widget, world) {
     offMap.length ? h("p", { class: "card-note", text: `Not on the map: ${missing}.` }) : null);
 }
 
+// --- Reading calendar ----------------------------------------------------------
+//
+// One column per month and one row per day: each reading is a bar from its
+// start day to its finish day, continuing at the top of the next month.
+
+const CALENDAR_ROW = 13;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const DAY_MS = 86400000;
+
+const daysInMonth = (year, month) => new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+const parseDay = (text) => new Date(`${text}T00:00:00Z`);
+const shortDate = (text) => parseDay(text).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+// Splits each reading into one piece per month it touches, within the year.
+function calendarSegments(readings, year) {
+  const first = parseDay(`${year}-01-01`);
+  const last = parseDay(`${year}-12-31`);
+  const months = Array.from({ length: 12 }, () => []);
+  readings.forEach((reading, index) => {
+    const start = new Date(Math.max(parseDay(reading.start), first));
+    const end = new Date(Math.min(parseDay(reading.end), last));
+    if (end < start) return;
+    for (let month = start.getUTCMonth(); month <= end.getUTCMonth(); month++) {
+      const from = month === start.getUTCMonth() ? start.getUTCDate() : 1;
+      const to = month === end.getUTCMonth() ? end.getUTCDate() : daysInMonth(year, month);
+      months[month].push({ index, from, to, continues: from === 1 && month > start.getUTCMonth() });
+    }
+  });
+  return months;
+}
+
+// Overlapping readings sit side by side. A reading coming from the previous month
+// keeps its place when it can, so it reads as one bar across the columns.
+function placeLanes(months) {
+  let previous = new Map();
+  return months.map((segments) => {
+    const ends = [];
+    const lanes = new Map();
+    const order = [...segments].sort((a, b) => (b.continues - a.continues) || (a.from - b.from) || (b.to - a.to));
+    for (const segment of order) {
+      const wanted = segment.continues ? previous.get(segment.index) : undefined;
+      let lane = wanted !== undefined && !(ends[wanted] >= segment.from) ? wanted : ends.findIndex((end) => end === undefined || end < segment.from);
+      if (lane === -1) lane = ends.length;
+      ends[lane] = segment.to;
+      segment.lane = lane;
+      lanes.set(segment.index, lane);
+    }
+    previous = lanes;
+    return { segments, lanes: Math.max(1, ends.length) };
+  });
+}
+
+function calendarYearSelect(widget) {
+  const current = calendarYear(widget);
+  const years = [...new Set([current, ...yearChoices()])].sort().reverse();
+  return h("label", { class: "cal-year" }, "Year",
+    h("select", {
+      onchange: (event) => { calendarYears.set(widget.id, event.target.value); loadDashboard(); },
+    }, ...years.map((year) => h("option", { value: year, text: year, selected: year === current }))));
+}
+
+function calendarTip(x, y, reading) {
+  const days = Math.round((parseDay(reading.end) - parseDay(reading.start)) / DAY_MS) + 1;
+  const dates = reading.ongoing
+    ? `Since ${shortDate(reading.start)}, still reading`
+    : `${shortDate(reading.start)} – ${shortDate(reading.end)}`;
+  showTipContent(x, y, [h("strong", { text: reading.title }), dates,
+    h("span", { class: "tip-share", text: `${num(days)} ${days === 1 ? "day" : "days"}` })]);
+}
+
+function calendarChart(data, width) {
+  const year = Number(data.year);
+  const margin = { top: 6, right: 6, bottom: 22, left: 28 };
+  const height = margin.top + 31 * CALENDAR_ROW + margin.bottom;
+  const column = (width - margin.left - margin.right) / 12;
+  const svg = s("svg", {
+    class: "calendar", width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
+    "aria-label": `Reading calendar for ${data.year}. Use the Table button for the dates.`,
+  });
+
+  for (const day of [1, 5, 10, 15, 20, 25, 31]) {
+    const label = s("text", { x: margin.left - 6, y: margin.top + (day - 0.5) * CALENDAR_ROW + 4, "text-anchor": "end" });
+    label.textContent = day;
+    svg.append(label);
+  }
+  MONTHS.forEach((name, month) => {
+    const x = margin.left + month * column;
+    svg.append(s("rect", { class: "cal-month", x: x + 1, y: margin.top, width: column - 2, height: daysInMonth(year, month) * CALENDAR_ROW, rx: 3 }));
+    const label = s("text", { x: x + column / 2, y: height - 6, "text-anchor": "middle" });
+    label.textContent = name;
+    svg.append(label);
+  });
+
+  const focusable = data.readings.length <= KEYBOARD_MARK_LIMIT;
+  const bars = new Map();
+  placeLanes(calendarSegments(data.readings, year)).forEach(({ segments, lanes }, month) => {
+    const lane = (column - 6) / lanes;
+    for (const segment of segments) {
+      const reading = data.readings[segment.index];
+      const bar = s("rect", {
+        class: `cal-bar${reading.ongoing ? " ongoing" : ""}`,
+        x: margin.left + month * column + 3 + segment.lane * lane,
+        y: margin.top + (segment.from - 1) * CALENDAR_ROW + 1,
+        width: Math.max(2, lane - 2),
+        height: Math.max(3, (segment.to - segment.from + 1) * CALENDAR_ROW - 2),
+        rx: 2,
+      });
+      if (!bars.has(segment.index)) bars.set(segment.index, []);
+      bars.get(segment.index).push(bar);
+      svg.append(bar);
+    }
+  });
+
+  // Hovering any piece of a reading lights up all of it, across months.
+  bars.forEach((pieces, index) => {
+    const reading = data.readings[index];
+    const light = (on) => pieces.forEach((piece) => piece.classList.toggle("active", on));
+    pieces.forEach((piece, position) => {
+      piece.addEventListener("pointermove", (event) => { light(true); calendarTip(event.clientX, event.clientY, reading); });
+      piece.addEventListener("pointerleave", () => { light(false); hideTip(); });
+      if (focusable && position === 0) {
+        piece.setAttribute("tabindex", "0");
+        piece.setAttribute("aria-label", `${reading.title}: ${shortDate(reading.start)} to ${reading.ongoing ? "today" : shortDate(reading.end)}`);
+        piece.addEventListener("focus", () => {
+          const box = piece.getBoundingClientRect();
+          light(true);
+          calendarTip(box.left + box.width / 2, box.top, reading);
+        });
+        piece.addEventListener("blur", () => { light(false); hideTip(); });
+      }
+    });
+  });
+  return svg;
+}
+
+function calendarTable(data) {
+  return h("div", { class: "table-wrap" },
+    h("table", { class: "data-table" },
+      h("thead", {}, h("tr", {}, ...["Book", "Started", "Finished", "Days"].map((text, index) => h("th", { class: index === 3 ? "num" : "", text })))),
+      h("tbody", {}, ...data.readings.map((reading) => {
+        const days = Math.round((parseDay(reading.end) - parseDay(reading.start)) / DAY_MS) + 1;
+        return h("tr", {},
+          h("td", { text: reading.title }),
+          h("td", { text: shortDate(reading.start) }),
+          h("td", { text: reading.ongoing ? "Still reading" : shortDate(reading.end) }),
+          h("td", { class: "num", text: num(days) }));
+      }))));
+}
+
+function calendarView(data, widget, width) {
+  const notes = [];
+  if (data.readings.some((reading) => reading.ongoing)) notes.push("Lighter bars are books you're still reading.");
+  if (data.without_start) {
+    const which = data.without_start === 1 ? "reading finished this year has" : "readings finished this year have";
+    notes.push(`${num(data.without_start)} ${which} no start date, so ${data.without_start === 1 ? "it isn't" : "they aren't"} drawn.`);
+  }
+  let content;
+  if (state.tableOpen.has(widget.id)) content = calendarTable(data);
+  else if (!data.readings.length) content = h("div", { class: "chart-empty", text: `No readings with a start date in ${data.year}.` });
+  else content = calendarChart(data, width);
+  return h("div", { class: "calendar-view" },
+    h("div", { class: "cal-toolbar" }, calendarYearSelect(widget)),
+    content,
+    notes.length ? h("p", { class: "card-note", text: notes.join(" ") }) : null);
+}
+
 // --- Comparisons -------------------------------------------------------------
 
 function compareItems(data) {
@@ -1536,6 +1887,19 @@ function wire() {
   $("#detect-saga").addEventListener("click", () => detectSaga(false));
   form.addEventListener("input", updateWarnings);
   form.addEventListener("change", updateWarnings);
+
+  $("#select-all").addEventListener("change", (event) => selectAllVisible(event.target.checked));
+  $("#batch-clear").addEventListener("click", clearSelection);
+  $("#batch-delete").addEventListener("click", deleteSelected);
+  $("#batch-status").addEventListener("click", openBatchDialog);
+  $("#batch-close").addEventListener("click", () => $("#batch-dialog").close());
+  $("#batch-today").addEventListener("click", () => { batchForm.elements.finished_on.value = today(); showBatchProblems([]); });
+  $("#batch-skip").addEventListener("click", skipBatchProblems);
+  batchForm.addEventListener("submit", applyBatchStatus);
+  batchForm.addEventListener("change", (event) => {
+    if (event.target.name === "status") batchStatusChanged();
+    else showBatchProblems([]);
+  });
 
   $("#lib-query").addEventListener("input", (event) => { state.libQuery = event.target.value; renderLibrary(); });
   $("#lib-sort").addEventListener("change", (event) => { state.libSort = event.target.value; renderLibrary(); });
