@@ -135,11 +135,12 @@ def _saga_choice(hits, entities):
 
 
 def _saga_number(text):
+    """Wikidata's place in a series as a whole number, rounded down (0.5 becomes 0)."""
     try:
         number = float(str(text).replace(",", "."))
     except (TypeError, ValueError):
         return None
-    return number if 0 < number <= 1000 else None
+    return int(number) if 0 <= number <= 1000 else None
 
 
 SPARQL_URL = "https://query.wikidata.org/sparql"

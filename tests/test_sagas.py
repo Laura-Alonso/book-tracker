@@ -16,15 +16,22 @@ def make_conn():
 
 class SagaFields(unittest.TestCase):
     def test_saga_and_number_are_saved(self):
-        book = store.create_book(make_conn(), {"title": "x", "saga": " Saga A ", "saga_number": "2,5"})
-        self.assertEqual((book["saga"], book["saga_number"]), ("Saga A", 2.5))
+        book = store.create_book(make_conn(), {"title": "x", "saga": " Saga A ", "saga_number": "3"})
+        self.assertEqual((book["saga"], book["saga_number"]), ("Saga A", 3))
+
+    def test_numbers_are_whole_and_zero_is_a_prequel(self):
+        for given, expected in ((0, 0), ("0", 0), (2, 2), ("2.0", 2), (1000, 1000)):
+            self.assertEqual(store.clean_book({"title": "x", "saga": "S", "saga_number": given})["saga_number"], expected)
+        for bad in ("2.5", "2,5", 2.5, True):
+            with self.assertRaisesRegex(store.ValidationError, "whole number", msg=str(bad)):
+                store.clean_book({"title": "x", "saga": "S", "saga_number": bad})
 
     def test_a_number_needs_a_saga(self):
         with self.assertRaisesRegex(store.ValidationError, "saga's name"):
             store.clean_book({"title": "x", "saga_number": 3})
 
     def test_bad_numbers_are_rejected(self):
-        for bad in ("first", 0, -1, 5000):
+        for bad in ("first", -1, 5000):
             with self.assertRaises(store.ValidationError, msg=str(bad)):
                 store.clean_book({"title": "x", "saga": "S", "saga_number": bad})
 
@@ -63,6 +70,23 @@ def item(kinds=(), series=None, number=None, rank="normal"):
     return {"claims": claims}
 
 
+class MigrationFromVersion9(unittest.TestCase):
+    def test_decimals_round_down_and_saved_lists_are_cleared(self):
+        conn = make_conn()
+        conn.executescript("""
+            INSERT INTO books (id, title, saga, saga_number) VALUES
+                (1, 'Prequel', 'S', 0.5), (2, 'One', 'S', 1.0), (3, 'Novella', 'S', 2.5), (4, 'Plain', NULL, NULL);
+            INSERT INTO saga_catalog (key, data, fetched_at) VALUES ('s', '{}', '2026-11-01');
+            PRAGMA user_version = 9;
+        """)
+        store.init_db(conn)
+        numbers = {book["title"]: book["saga_number"] for book in store.list_books(conn)}
+        self.assertEqual(numbers, {"Prequel": 0, "One": 1, "Novella": 2, "Plain": None})
+        self.assertIsNone(store.saga_catalog(conn, "S"))
+        for book in store.list_books(conn):
+            store.update_book(conn, book["id"], book)
+
+
 class SagaDetection(unittest.TestCase):
     def test_book_with_its_series_and_number(self):
         entities = {"Q1": item(["Q7725634"], series="Q100", number="3")}
@@ -85,8 +109,9 @@ class SagaDetection(unittest.TestCase):
         self.assertIsNone(catalog._saga_choice(["Q1"], {"Q1": item(["Q8261"], series="Q100", rank="deprecated")}))
 
     def test_numbers(self):
-        self.assertEqual(catalog._saga_number("2"), 2.0)
-        self.assertEqual(catalog._saga_number("2,5"), 2.5)
+        self.assertEqual(catalog._saga_number("2"), 2)
+        self.assertEqual(catalog._saga_number("2,5"), 2)
+        self.assertEqual(catalog._saga_number("0.5"), 0)
         self.assertIsNone(catalog._saga_number("first"))
         self.assertIsNone(catalog._saga_number(None))
 

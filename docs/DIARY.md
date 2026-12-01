@@ -4,12 +4,13 @@ Updated with the `diary` skill (`/diary`). New sessions load "Pick up here" and 
 
 ## Pick up here
 
-_Last updated: 2026-11-17, branch `develop`._
+_Last updated: 2026-12-01, branch `develop`._
 
-- **Next step:** two open questions under Pending. Rework the comparison charts: the user dislikes them, so ask what to change first. The code is `compareChart`, `compareRows` and `compareTable` in `static/app.js`, the `.cmp-*` styles, and `compare_years` and `compare_values` in `store.py`. And choose a second catalog for Spanish books.
-- Work from 2026-11-11 to 2026-11-17 (date rules, form warnings, sagas and the Sagas page with full Wikidata lists, the France map fix, the always-visible catalog search, three languages, alphabetical dropdowns, accent-free library filter; schema 9) is committed on `develop`. It is not pushed and not merged to `main`. `main` is still at the 2026-11-10 release.
-- The real library is at schema 9, with backups `data/books.db.v*.bak`. The dev library is behind and upgrades when started with `--dev`. Restart any server after a Python change.
+- **Next step:** have the user try the new bulk selection in the library (Change status and Delete) with `python3 server.py --dev` before using it on the real library, then ask whether to commit. After that, the open questions under Pending.
+- Uncommitted on `develop`: the reading calendar and whole saga numbers (schema 10, 2026-11-22) and bulk selection (2026-11-28). All 204 tests pass. `main` and `develop` last matched at the 2026-11-17 release (`7186bf0`).
+- The real library is at schema 9, with backups `data/books.db.v*.bak`. Schema 10 upgrades it the next time the server starts after this work. Those backups come only from upgrades, so nothing backs up the library before a bulk delete. Restart any server after a Python change.
 - Books imported from the Kobo have no finish dates, so the dashboard's current-year default leaves them out until dates are added, or with Any year.
+- **The GitHub repo is public since 2026-12-01.** Everything pushed, including commit authors, messages and pull requests, is visible to anyone, so the audit before each push matters more now.
 - **Never push without explicit approval for that specific push**, and run the `audit` skill before every push. No Claude attribution in commits or pull requests.
 - Charts must be checked in a browser: use headless Google Chrome (`--headless=new --virtual-time-budget=… --dump-dom` or `--screenshot`) against a throwaway server and database. Hide `.widgets.loading` opacity in screenshot copies, or they look faded. Safari automation is off.
 - Run the dataviz palette validator with `python3`, since there is no Node.
@@ -20,11 +21,8 @@ _Last updated: 2026-11-17, branch `develop`._
 **Open questions**
 
 - [ ] What should the comparison charts look like instead? The user dislikes the current ones, but hasn't said why yet.
+- [ ] Which dashboard style? The user dislikes the current look, because it doesn't fit a book project, and wants something cozy or library-like. A demo with invented books compares three drawers: hand-made library (shelves, stacked books, index cards, no library), Apache ECharts with a warm theme, and Observable Plot with an editorial look. It was published as a private artifact, "Reading Room Chart Styles", on 2026-11-27. A library would be a new dependency, which the user must approve. The demo's genre colors were cut to three (by format) after validation: four warm hues failed in dark mode.
 - [ ] A second catalog for Spanish books: Google Books with a free key, or Spain's ISBN agency database? Needed because Open Library misses many Spanish editions.
-
-**Setup for the user**
-
-- [ ] Add full name, address and phone to `.private-patterns`.
 
 **Product ideas**
 
@@ -33,6 +31,7 @@ _Last updated: 2026-11-17, branch `develop`._
 - [ ] Reading pace, and a yearly reading goal.
 - [ ] Support more than one genre and author per book. Today each book has one of each.
 - [ ] Use from a phone. It only runs on the user's Mac for now.
+- [ ] Merges made with GitHub's web button take the GitHub profile name as author, which matches `.private-patterns`. Merge locally, or change the profile name, before the next release.
 
 ## Decisions
 
@@ -55,10 +54,39 @@ _Last updated: 2026-11-17, branch `develop`._
 - Continents are computed in SQL through a `continent()` function registered in `store.connect`, so averages like rating are per book, not per country. Spellings of one country, like Spain and España, share a shape on the map.
 - Charts have a type, saved in `widgets.kind` with `widgets.options` as JSON: a breakdown, two years compared on any breakdown, or two values of one breakdown compared on every measure. These are the user's choices. In a two-value comparison each measure has its own scale, as small multiples, because the measures differ in unit.
 - Compared series are blue and orange, drawn as outlined bars with a faint tint and values written in the series color, as the user asked. Text uses darker shades: at least 5.2:1 in light mode and 6.3:1 in dark. The dashboard opens filtered to the current year.
-- `needs_review` marks books imported from the Kobo. It is cleared only by saving the edit form, so a quick status change in the list keeps it.
+- Tests, docs and the diary use neutral stand-ins such as "Saga A", "Author B" or "Example title", never the user's real books. Even public titles reveal what's on their shelf. The audit compares commits against the library's titles, authors, sagas and ISBNs, which is how this was caught on 2026-11-17.
+- `needs_review` marks books imported from the Kobo. It is cleared only by saving the edit form, so a quick status change in the list keeps it. Bulk status changes keep it too.
+- Bulk actions are one request and all or nothing. If any selected book would break a date rule, nothing is saved and the books are listed with the reason. Marking as Pending keeps every date, like the single-book status menu, because dates record past readings. Marking as Read takes one optional finish date. Without one only the status changes, as with the Kobo sync. Select all and the selection only ever cover the books in the current view, so an action can't reach a hidden book.
+- The repo is public, at the user's request (2026-12-01). The GitHub profile name in merge commits `696fcff` and `14cbe9d` (PR #1 and #2) was kept, because it is already on the public profile. Don't rewrite that history without asking.
 - `author_nobel` is unknown (NULL) until the author is looked up, which is different from 0 (no prize). Any Nobel counts, not only Literature, and the user can correct the checkbox.
 
 ## Log
+
+### 2026-12-01: Privacy check and public repo
+
+- The user added their personal values to `.private-patterns` themselves.
+- Scanned every tracked file, the uncommitted changes, all 13 commits (contents, messages, authors), the 2 pull requests and the issues with `scripts/check_private.py` rules. Library titles were compared against every file in history: no matches. No keys, tokens or binaries anywhere.
+- One finding: GitHub's web merges `696fcff` and `14cbe9d` use the profile name as author, matching `.private-patterns`. The user chose to keep them, and the repo was made public with `gh repo edit --visibility public`.
+
+### 2026-11-28: Select several books at once
+
+- Each book in the library has a checkbox. Select all takes only the books in the current tab and filter. Once something is checked, a bar shows "N selected" with Change status, Delete and Clear selection.
+- Change status offers Pending, Read and Reading. Abandoned was left out because the request named only those three. Read asks once for an optional finish date: it finishes each book's unfinished reading, or adds a reading to books with none. Reading starts a reading today on books without an unfinished one. Books already in that status are skipped and counted. When date rules fail, the dialog lists the titles and reasons and offers "Leave these out and apply to the rest".
+- Delete asks first, with the count and up to three titles, and deletes all or none in one transaction.
+- `POST /api/books/batch/status` and `/api/books/batch/delete`, through `store.set_status_of_books`, `store.delete_books` and `store.BatchError`. Ids are queried in chunks of 500, with at most 5000 per request.
+- Verified: 17 tests in `tests/test_batch.py`, some through a real server, and a scripted run in headless Chrome against a throwaway database of invented books, plus screenshots. The user hasn't tried it yet, on `--dev` or the real library. Not committed yet.
+
+### 2026-11-22: Reading calendar
+
+- New chart type, Reading calendar, from the user's sketch. Months run along the bottom and days of the month (1 to 31) up the side. Each reading is a bar from its start day to its finish day, continuing at the top of the next month, and overlapping readings sit side by side. It's chosen in a chart's Edit panel.
+- It has its own Year dropdown, which starts on the current year each time and isn't saved. The dashboard's year and status filters don't apply to it, but type, genre and country do. A book still being read runs to today in a lighter blue. Readings without a start date can't be drawn and are counted in a note. `/api/calendar`, `store.reading_calendar`.
+- Hovering any piece highlights the whole reading and shows the title, dates and number of days. Table view lists the readings.
+- Verified: unit tests, and in headless Chrome with made-up readings: bars, hover, the year switch, the table and the note, plus light and dark screenshots checked by eye. Not committed yet.
+
+### 2026-11-22: Whole saga numbers
+
+- At the user's request, a book's number in its saga is a whole number from 0 to 1000, with 0 for a prequel. The form, the server and the Wikidata lists all follow this. Schema 10 rounds existing decimals down (0.5 becomes 0, so a prequel still comes first) and clears the saved saga lists, so they are fetched again under the same rule.
+- Verified: unit tests including the upgrade, and a rehearsal on an in-memory copy of the real library: every book kept, no decimals left, every book still valid. Not committed yet.
 
 ### 2026-11-17: Fewer languages
 
