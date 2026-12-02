@@ -49,6 +49,7 @@ class MigrationFromVersion7(unittest.TestCase):
         conn = make_conn()
         conn.executescript("""
             DROP TABLE saga_catalog;
+            DROP TABLE settings;
             ALTER TABLE books DROP COLUMN saga;
             ALTER TABLE books DROP COLUMN saga_number;
             INSERT INTO books (id, title) VALUES (1, 'Kept');
@@ -74,6 +75,7 @@ class MigrationFromVersion9(unittest.TestCase):
     def test_decimals_round_down_and_saved_lists_are_cleared(self):
         conn = make_conn()
         conn.executescript("""
+            DROP TABLE settings;
             INSERT INTO books (id, title, saga, saga_number) VALUES
                 (1, 'Prequel', 'S', 0.5), (2, 'One', 'S', 1.0), (3, 'Novella', 'S', 2.5), (4, 'Plain', NULL, NULL);
             INSERT INTO saga_catalog (key, data, fetched_at) VALUES ('s', '{}', '2026-11-01');

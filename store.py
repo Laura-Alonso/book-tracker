@@ -28,7 +28,7 @@ NO_ORIGIN = "none"
 ORIGINS = ("gift", "recommendation", NO_ORIGIN)
 FORMATS = ("Paper", "Ebook", "Audiobook")
 MAX_READINGS = 100
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 SAGA_CATALOG_DAYS = 30
 
 BOOK_COLUMNS = (
@@ -201,6 +201,18 @@ UPDATE books SET saga_number = CAST(saga_number AS INTEGER) WHERE saga_number IS
 UPDATE books SET saga_number = 0 WHERE saga_number < 0;
 DELETE FROM saga_catalog;
 PRAGMA user_version = 10;
+COMMIT;
+"""
+
+# Settings each reader chooses, like their own Google Books key. They live in
+# the database, which is never committed, so a key never reaches git.
+MIGRATE_10_TO_11 = """
+BEGIN;
+CREATE TABLE settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+PRAGMA user_version = 11;
 COMMIT;
 """
 
@@ -398,6 +410,9 @@ def init_db(conn):
         version = 9
     if version == 9:
         conn.executescript(MIGRATE_9_TO_10)
+        version = 10
+    if version == 10:
+        conn.executescript(MIGRATE_10_TO_11)
 
 
 def backup_if_upgrading(path):
@@ -1197,6 +1212,75 @@ def compare_values(conn, dimension, values, filters):
         "metrics": [{"id": key, "label": metric.label, "values": [total[key] for total in totals]}
                     for key, metric in METRICS.items()],
     }
+
+
+# --- Settings ---------------------------------------------------------------
+
+# search_language: "" means any language. spain_isbn: "1" or "0".
+SETTING_DEFAULTS = {"search_language": "", "spain_isbn": "1", "google_books_key": ""}
+GOOGLE_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,100}")
+
+
+def _stored_settings(conn):
+    saved = dict(conn.execute("SELECT key, value FROM settings").fetchall())
+    return {key: saved.get(key, default) for key, default in SETTING_DEFAULTS.items()}
+
+
+def catalog_settings(conn):
+    """What the catalog search needs, including the key. Never sent to the page."""
+    saved = _stored_settings(conn)
+    return {
+        "search_language": saved["search_language"],
+        "spain_isbn": saved["spain_isbn"] == "1",
+        "google_books_key": saved["google_books_key"] or None,
+    }
+
+
+def get_settings(conn):
+    """Settings for the page. The key itself is never sent back, only its last characters."""
+    saved = _stored_settings(conn)
+    key = saved["google_books_key"]
+    return {
+        "search_language": saved["search_language"],
+        "spain_isbn": saved["spain_isbn"] == "1",
+        "google_books_key_set": bool(key),
+        "google_books_key_end": key[-4:] if key else None,
+        "languages": list(LANGUAGES),
+    }
+
+
+def update_settings(conn, data):
+    """Change only the settings given. An empty Google Books key removes it."""
+    if not isinstance(data, dict):
+        raise ValidationError("Expected an object")
+    changes = {}
+    if "search_language" in data:
+        language = data["search_language"] or ""
+        if language not in ("",) + LANGUAGES:
+            raise ValidationError("Unknown search language")
+        changes["search_language"] = language
+    if "spain_isbn" in data:
+        if not isinstance(data["spain_isbn"], bool):
+            raise ValidationError("spain_isbn must be true or false")
+        changes["spain_isbn"] = "1" if data["spain_isbn"] else "0"
+    if "google_books_key" in data:
+        key = data["google_books_key"]
+        if key is not None and not isinstance(key, str):
+            raise ValidationError("The key must be text")
+        key = (key or "").strip()
+        if key and not GOOGLE_KEY_PATTERN.fullmatch(key):
+            raise ValidationError("That doesn't look like a Google API key. Copy it again from the Google Cloud console.")
+        changes["google_books_key"] = key
+    unknown = set(data) - set(SETTING_DEFAULTS)
+    if unknown:
+        raise ValidationError("Unknown setting: {}".format(", ".join(sorted(unknown))))
+    with conn:
+        conn.executemany(
+            "INSERT INTO settings (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            changes.items(),
+        )
+    return get_settings(conn)
 
 
 def meta(conn):

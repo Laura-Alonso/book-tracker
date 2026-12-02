@@ -497,7 +497,7 @@ class CatalogSearch(unittest.TestCase):
         payload = {"docs": [{"title": "Dune", "author_name": ["Frank Herbert"],
                              "subject": ["Fiction", "Science fiction"]}]}
         with mock.patch.object(catalog, "_get_json", return_value=payload):
-            result = catalog.search_books("dune")[0]
+            result = catalog.search_books("dune")["results"][0]
         self.assertEqual((result["title"], result["author"]), ("Dune", "Frank Herbert"))
         self.assertNotIn("genre", result)
         self.assertNotIn("category", result)

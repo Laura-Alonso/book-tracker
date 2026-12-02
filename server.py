@@ -36,7 +36,12 @@ def _search(conn, query):
     text = query.get("q", "").strip()
     if not text:
         raise BadRequest("Type a title, author or ISBN to search")
-    return {"results": catalog.search_books(text)}
+    # The key is read here and used only for the request to Google.
+    return catalog.search_books(text, store.catalog_settings(conn))
+
+
+def _spain_details(conn, query):
+    return catalog.spain_details(query.get("id", "").strip())
 
 
 def _author(conn, query):
@@ -121,6 +126,8 @@ GET_ROUTES = {
     "/api/calendar": lambda conn, query: store.reading_calendar(conn, query.get("year", ""), _filters(query)),
     "/api/summary": lambda conn, query: store.summary(conn, _filters(query)),
     "/api/lookup/search": _search,
+    "/api/lookup/spain": _spain_details,
+    "/api/settings": lambda conn, query: store.get_settings(conn),
     "/api/lookup/author": _author,
     "/api/lookup/saga": _saga,
     "/api/sagas/catalog": _saga_catalog,
@@ -216,6 +223,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_put(self, conn):
         path = urlsplit(self.path).path
+        if path == "/api/settings":
+            self._json(200, store.update_settings(conn, self._body()))
+            return
         if path == "/api/widgets/order":
             self._json(200, _reorder(conn, self._body()))
             return

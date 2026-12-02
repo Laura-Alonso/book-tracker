@@ -102,7 +102,7 @@ function metricUnit(value, metric) {
 
 // --- Navigation ------------------------------------------------------------
 
-const VIEWS = ["library", "dashboard", "sagas"];
+const VIEWS = ["library", "dashboard", "sagas", "settings"];
 
 function currentView() {
   const view = location.hash.slice(1);
@@ -117,6 +117,7 @@ function showView() {
   });
   if (view === "dashboard") loadDashboard();
   else if (view === "sagas") renderSagas();
+  else if (view === "settings") loadSettings();
   else renderLibrary();
 }
 
@@ -568,10 +569,11 @@ async function searchCatalog() {
   status.textContent = "Searching…";
   $("#lookup-results").replaceChildren();
   try {
-    const { results } = await api(`/api/lookup/search?q=${encodeURIComponent(query)}`);
+    const { results, notes } = await api(`/api/lookup/search?q=${encodeURIComponent(query)}`);
     if (token !== lookupToken) return;
     const prompt = state.editingBook ? "Click the matching book to fill in its details." : "";
-    status.textContent = results.length ? prompt : "Nothing found. You can fill in the details below.";
+    // A catalog that failed is mentioned, but the others' results still show.
+    status.textContent = [results.length ? prompt : "Nothing found. You can fill in the details below.", ...notes].filter(Boolean).join(" ");
     $("#lookup-results").replaceChildren(...results.map(resultRow));
   } catch (error) {
     if (token !== lookupToken) return;
@@ -580,7 +582,8 @@ async function searchCatalog() {
 }
 
 function resultRow(result) {
-  const details = [result.author, result.pub_year, result.pages ? `${num(result.pages)} pages` : null]
+  // The publisher and year tell one edition from another.
+  const details = [result.author, result.pub_year, result.publisher, result.pages ? `${num(result.pages)} pages` : null, result.source]
     .filter(Boolean).join(" · ");
   return h("li", {},
     h("button", { type: "button", class: "result", onclick: () => pickResult(result) },
@@ -595,16 +598,33 @@ async function pickResult(result) {
   // An existing book keeps its title, because that is how the Kobo sync recognizes it.
   const fields = state.editingBook ? ["author", "pages", "pub_year"] : ["title", "author", "pages", "pub_year"];
   for (const field of fields) setField(field, result[field]);
+  if (result.language && !form.elements.language.value) setField("language", result.language);
   setField("country", "");
   setNobel(null);
   $("#lookup-results").replaceChildren();
   form.elements.title.focus();
+  // Spain's ISBN agency has pages and language only on the book's own page.
+  if (result.spain_id) await fillSpainDetails(result);
 
   updateWarnings();
   // One Wikidata lookup at a time: the author first, then the saga.
   if (result.author) await lookUpAuthor(result.author);
   else $("#lookup-status").textContent = "";
   if (!form.elements.saga.value) detectSaga(true);
+}
+
+async function fillSpainDetails(result) {
+  const status = $("#lookup-status");
+  status.textContent = "Getting the edition's details…";
+  try {
+    const { pages, language } = await api(`/api/lookup/spain?id=${encodeURIComponent(result.spain_id)}`);
+    if (picked !== result) return;
+    if (pages && !form.elements.pages.value) setField("pages", pages);
+    if (language && !form.elements.language.value) setField("language", language);
+    status.textContent = "";
+  } catch (error) {
+    if (picked === result) status.textContent = "Couldn't get the number of pages for this edition. You can add it yourself.";
+  }
 }
 
 // --- Warnings and sagas in the form -----------------------------------------
@@ -1390,7 +1410,7 @@ function columnChart(data, width) {
 
   for (const tick of ticks) {
     const y = yOf(tick);
-    chart.append(s("line", { class: tick === 0 ? "base" : "grid", x1: margin.left, x2: width - margin.right, y1: y, y2: y }));
+    if (tick !== 0) chart.append(s("line", { class: "grid", x1: margin.left, x2: width - margin.right, y1: y, y2: y }));
     const label = s("text", { x: margin.left - 8, y: y + 4, "text-anchor": "end" });
     label.textContent = compactTick(tick, top);
     chart.append(label);
@@ -1407,6 +1427,10 @@ function columnChart(data, width) {
     if (row.value) {
       const y = yOf(row.value);
       group.append(s("path", { class: "bar", d: columnPath(center - barWidth / 2, y, barWidth, base) }));
+      // A pale band near the top, like the title band on a book's spine.
+      if (base - y > 16 && barWidth >= 6) {
+        group.append(s("rect", { class: "spine-band", x: center - barWidth / 2 + 2, y: y + 7, width: barWidth - 4, height: 2 }));
+      }
     }
     if (index === peakIndex && row.value) {
       const peakLabel = s("text", { class: "peak", x: center, y: yOf(row.value) - 6, "text-anchor": "middle" });
@@ -1423,11 +1447,13 @@ function columnChart(data, width) {
     chart.append(group);
 
     if (index % labelEvery === 0) {
-      const label = s("text", { x: center, y: height - 8, "text-anchor": "middle" });
+      const label = s("text", { x: center, y: height - 6, "text-anchor": "middle" });
       label.textContent = row.label;
       chart.append(label);
     }
   });
+  // The books stand on a wooden shelf.
+  chart.append(s("rect", { class: "shelf", x: margin.left - 4, y: base, width: plotWidth + 8, height: 5, rx: 1.5 }));
   return chart;
 }
 
@@ -1852,6 +1878,81 @@ function dataTable(data, widget) {
         shares ? h("td", { class: "num", text: shareText(row.share) }) : null)))));
 }
 
+// --- Settings ----------------------------------------------------------------
+
+const settingsForm = $("#catalog-settings");
+
+function savedTheme() {
+  try {
+    const theme = localStorage.getItem("theme");
+    return theme === "light" || theme === "dark" ? theme : "auto";
+  } catch (error) {
+    return "auto";
+  }
+}
+
+function applyTheme(theme) {
+  if (theme === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  try {
+    if (theme === "auto") localStorage.removeItem("theme");
+    else localStorage.setItem("theme", theme);
+  } catch (error) {
+    // Without storage the choice still applies until the page is closed.
+  }
+}
+
+function showSettings(settings) {
+  const select = $("#search-language");
+  select.replaceChildren(
+    h("option", { value: "", text: "Any language" }),
+    ...alphabetical(settings.languages).map((language) => h("option", { value: language, text: language })));
+  select.value = settings.search_language;
+  $("#spain-isbn").checked = settings.spain_isbn;
+  $("#google-key").value = "";
+  $("#google-key-status").textContent = settings.google_books_key_set
+    ? `Used in searches. Your key ending in …${settings.google_books_key_end} is saved. Paste a new one to replace it.`
+    : "Optional. Needs your own free key. Good for covers and for editions Open Library misses.";
+  $("#google-key-remove").hidden = !settings.google_books_key_set;
+  $("#settings-error").hidden = true;
+}
+
+async function loadSettings() {
+  $("#theme-choice").querySelector(`[value="${savedTheme()}"]`).checked = true;
+  try {
+    showSettings(await api("/api/settings"));
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function saveSettings(changes, message) {
+  const error = $("#settings-error");
+  error.hidden = true;
+  try {
+    showSettings(await api("/api/settings", "PUT", changes));
+    toast(message);
+  } catch (problem) {
+    error.textContent = problem.message;
+    error.hidden = false;
+  }
+}
+
+function saveGoogleKey() {
+  const key = $("#google-key").value.trim();
+  if (!key) {
+    $("#settings-error").textContent = "Paste a key first.";
+    $("#settings-error").hidden = false;
+    return;
+  }
+  saveSettings({ google_books_key: key }, "Google Books key saved. Searches will use it from now on.");
+}
+
+function removeGoogleKey() {
+  if (!confirm("Remove your Google Books key? Searches will stop using Google Books.")) return;
+  saveSettings({ google_books_key: "" }, "Google Books key removed.");
+}
+
 // --- Wiring ----------------------------------------------------------------
 
 function wire() {
@@ -1900,6 +2001,14 @@ function wire() {
     if (event.target.name === "status") batchStatusChanged();
     else showBatchProblems([]);
   });
+
+  $("#theme-choice").addEventListener("change", (event) => applyTheme(event.target.value));
+  $("#search-language").addEventListener("change", (event) => saveSettings({ search_language: event.target.value }, "Search language saved."));
+  $("#spain-isbn").addEventListener("change", (event) => saveSettings({ spain_isbn: event.target.checked }, "Catalogs saved."));
+  $("#google-key-save").addEventListener("click", saveGoogleKey);
+  $("#google-key").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); saveGoogleKey(); } });
+  $("#google-key-remove").addEventListener("click", removeGoogleKey);
+  settingsForm.addEventListener("submit", (event) => event.preventDefault());
 
   $("#lib-query").addEventListener("input", (event) => { state.libQuery = event.target.value; renderLibrary(); });
   $("#lib-sort").addEventListener("change", (event) => { state.libSort = event.target.value; renderLibrary(); });

@@ -1,10 +1,15 @@
-"""Book and author lookups against Open Library and Wikidata."""
+"""Book and author lookups against Open Library, Google Books, Spain's ISBN agency and Wikidata."""
+import html
+import http.cookiejar
 import json
 import re
 import socket
+import threading
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from functools import lru_cache
 
@@ -56,30 +61,318 @@ def _isbn_in(query):
     return digits if re.fullmatch(r"\d{9}[\dXx]|\d{13}", digits) else None
 
 
-def search_books(query):
-    isbn = _isbn_in(query)
-    payload = _get_json(
-        "https://openlibrary.org/search.json",
-        {"q": isbn or query, "limit": 10, "fields": SEARCH_FIELDS},
-    )
+def _year(value):
+    year = int(value) if isinstance(value, int) or (isinstance(value, str) and value.isdigit()) else None
+    return year if year and 0 <= year <= date.today().year else None
+
+
+# Two-letter codes for the search language set in Settings.
+LANGUAGE_CODES = {"Spanish": "es", "Portuguese": "pt", "English": "en"}
+RESULTS_PER_SOURCE = 10
+
+
+def _open_library(query, isbn, language):
+    params = {"q": isbn or query, "limit": RESULTS_PER_SOURCE, "fields": SEARCH_FIELDS}
+    if language in LANGUAGE_CODES:
+        # Prefers the titles of editions in that language.
+        params["lang"] = LANGUAGE_CODES[language]
+    payload = _get_json("https://openlibrary.org/search.json", params)
     results = []
     for doc in payload.get("docs", []):
         authors = doc.get("author_name") or []
-        year = doc.get("first_publish_year")
         cover = doc.get("cover_i")
         # Type and genre are never filled in from here: the user always chooses them.
         results.append({
             "title": doc.get("title"),
             # Only the first author, so the by-author chart groups cleanly.
             "author": authors[0] if authors else None,
-            "pub_year": year if year and 0 <= year <= date.today().year + 1 else None,
+            "pub_year": _year(doc.get("first_publish_year")),
             "pages": doc.get("number_of_pages_median"),
             "cover_url": "https://covers.openlibrary.org/b/id/{}-M.jpg".format(cover) if cover else None,
             "ol_key": doc.get("key"),
             # A work has many editions, so an ISBN is kept only if the user gave one.
             "isbn": isbn,
+            "source": "Open Library",
         })
     return results
+
+
+# --- Google Books, with the reader's own key ------------------------------------
+
+GOOGLE_BOOKS_URL = "https://www.googleapis.com/books/v1/volumes"
+GOOGLE_FIELDS = "items(volumeInfo(title,subtitle,authors,publisher,publishedDate,pageCount,imageLinks/thumbnail,industryIdentifiers,language))"
+LANGUAGE_NAMES = {code: name for name, code in LANGUAGE_CODES.items()}
+
+
+class KeyRejected(CatalogError):
+    """Google refused the key: wrong, restricted to another API, or out of quota."""
+
+
+def _google_books(query, isbn, language, key):
+    params = {"q": "isbn:" + isbn if isbn else query, "maxResults": RESULTS_PER_SOURCE,
+              "printType": "books", "fields": GOOGLE_FIELDS, "key": key}
+    if language in LANGUAGE_CODES and not isbn:
+        params["langRestrict"] = LANGUAGE_CODES[language]
+    try:
+        payload = _get_json(GOOGLE_BOOKS_URL, params)
+    except CatalogError as error:
+        # The message never includes the request, so the key can't leak into it.
+        if re.search(r"HTTP Error (400|403|429)", str(error)):
+            raise KeyRejected("Google Books refused the key")
+        raise
+    results = []
+    for item in payload.get("items", []):
+        info = item.get("volumeInfo", {})
+        codes = {code.get("type"): code.get("identifier") for code in info.get("industryIdentifiers", [])}
+        cover = info.get("imageLinks", {}).get("thumbnail")
+        authors = info.get("authors") or []
+        results.append({
+            "title": info.get("title"),
+            "author": authors[0] if authors else None,
+            "pub_year": _year((info.get("publishedDate") or "")[:4]),
+            "pages": info.get("pageCount") or None,
+            "cover_url": cover.replace("http://", "https://", 1) if cover else None,
+            "ol_key": None,
+            "isbn": codes.get("ISBN_13") or codes.get("ISBN_10") or isbn,
+            "publisher": info.get("publisher"),
+            "language": LANGUAGE_NAMES.get(info.get("language")),
+            "source": "Google Books",
+        })
+    return results
+
+
+# --- Spain's ISBN agency ---------------------------------------------------------
+#
+# The official list of books published in Spain. It has no API, so this reads the
+# public search page. Searches need a session cookie, kept here and renewed when
+# the site lets it expire. If the page changes, these lookups stop finding
+# anything, but the other catalogs keep working.
+
+SPAIN_BASE = "https://www.cultura.gob.es/webISBN/"
+SPAIN_START = SPAIN_BASE + "tituloSimpleFilter.do?cache=init&prev_layout=busquedaisbn&layout=busquedaisbn&language=es"
+SPAIN_SEARCH = SPAIN_BASE + "tituloSimpleDispatch.do"
+SPAIN_DETAIL = SPAIN_BASE + "tituloDetalle.do"
+SPAIN_LANGUAGES = {"castellano": "Spanish", "espanol": "Spanish", "portugues": "Portuguese", "ingles": "English"}
+_spain_lock = threading.Lock()
+_spain_opener = None
+
+
+def _plain(text):
+    """Visible text from a bit of the page: no tags, entities decoded, spaces collapsed."""
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", text))).strip()
+
+
+def _folded(text):
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+
+
+def _spain_fetch(opener, url, data=None):
+    request = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT})
+    try:
+        with opener.open(request, timeout=20) as response:
+            return response.geturl(), response.read().decode("latin-1")
+    except (urllib.error.URLError, socket.timeout) as error:
+        raise CatalogError(str(error))
+
+
+def _spain_page(url, data=None):
+    """A page that needs the session, starting a new session once if it has expired."""
+    global _spain_opener
+    with _spain_lock:
+        for attempt in range(2):
+            if _spain_opener is None:
+                opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+                _spain_fetch(opener, SPAIN_START)
+                _spain_opener = opener
+            final_url, text = _spain_fetch(_spain_opener, url, data)
+            # Without a valid session the site redirects to its error page.
+            if "/errores/" not in final_url:
+                return text
+            _spain_opener = None
+    raise CatalogError("Spain's ISBN agency didn't accept the search")
+
+
+def _spain_author(text):
+    """'Surname, Name (1917- )' becomes 'Name Surname'."""
+    name = re.sub(r"\s*\([^)]*\)\s*$", "", text).strip()
+    if name.count(",") == 1:
+        surname, given = (part.strip() for part in name.split(","))
+        name = "{} {}".format(given, surname) if given else surname
+    return name or None
+
+
+# Libraries file "La ventana" as "Ventana, la". The article goes back in front.
+TRAILING_ARTICLE = re.compile(r"^(.+), (el|la|los|las|lo|un|una|unos|unas|the|o|os|as)$", re.IGNORECASE)
+
+
+def _spain_title(text):
+    found = TRAILING_ARTICLE.match(text)
+    if found:
+        text = "{} {}{}".format(found.group(2).capitalize(), found.group(1)[:1].lower(), found.group(1)[1:])
+    return text or None
+
+
+def parse_spain_results(page):
+    results = []
+    for block in page.split('class="isbnResultado"')[1:]:
+        sid = re.search(r"sidTitul=(\d+)", block)
+        isbn = re.search(r"ISBN 13:\s*<a[^>]*>([\d-]+)</a>", block)
+        title = re.search(r"T\xedtulo:.*?<a[^>]*>(.*?)</a>(.*?)</strong>", block, re.S)
+        if not (sid and title):
+            continue
+        year = re.search(r"\((\d{4})\)", title.group(2))
+        author = re.search(r"Autor/es:.*?<strong>(.*?)</strong>", block, re.S)
+        publisher = re.search(r"Editorial/es:.*?<a[^>]*>(.*?)</a>", block, re.S)
+        results.append({
+            "title": _spain_title(_plain(title.group(1))),
+            "publisher": _plain(publisher.group(1)) or None if publisher else None,
+            "author": _spain_author(_plain(author.group(1))) if author else None,
+            "pub_year": _year(year.group(1)) if year else None,
+            "pages": None,
+            "cover_url": None,
+            "ol_key": None,
+            "isbn": isbn.group(1).replace("-", "") if isbn else None,
+            "source": "ISBN Spain",
+            # Pages and language are only on each book's own page, read when it's picked.
+            "spain_id": sid.group(1),
+        })
+    return results
+
+
+def parse_spain_details(page):
+    text = _plain(page)
+    pages = re.search(r"Descripci\xf3n:\s*(\d+)\s*p\b", text)
+    language = re.search(r"Lengua de publicaci\xf3n:\s*(\w+)", text)
+    return {
+        "pages": int(pages.group(1)) if pages and 0 < int(pages.group(1)) < 100000 else None,
+        "language": SPAIN_LANGUAGES.get(_folded(language.group(1))) if language else None,
+    }
+
+
+def _spain_isbn(query, isbn):
+    form = {
+        "params.forzaQuery": "N", "params.cdispo": "A", "params.cisbnExt": isbn or "",
+        "params.liConceptosExt[0].texto": "" if isbn else query, "params.orderByFormId": "1",
+        "action": "Buscar", "language": "es", "prev_layout": "busquedaisbn", "layout": "busquedaisbn",
+    }
+    page = _spain_page(SPAIN_SEARCH, urllib.parse.urlencode(form, encoding="latin-1", errors="ignore").encode("ascii"))
+    return best_matches(parse_spain_results(page), query)[:RESULTS_PER_SOURCE]
+
+
+def _words(text):
+    return re.findall(r"\w+", _folded(text or ""))
+
+
+def best_matches(results, query):
+    """The agency lists matches by title, A to Z, so the best ones come first here instead.
+
+    A result ranks higher the more of the searched words its title has, then
+    its author, with whole-title matches first. Ties keep the agency's order.
+    """
+    wanted = set(_words(query))
+    if not wanted:
+        return results
+
+    def score(result):
+        title = _words(result["title"])
+        author = set(_words(result["author"]))
+        in_title = len(wanted & set(title))
+        in_author = len(wanted & author)
+        exact = set(title) <= wanted
+        return (-(in_title + in_author), -exact, -in_title, len(title))
+
+    return sorted(results, key=score)
+
+
+def spain_details(spain_id):
+    if not re.fullmatch(r"\d{1,12}", spain_id or ""):
+        raise CatalogError("Unexpected book id")
+    query = urllib.parse.urlencode({
+        "sidTitul": spain_id, "action": "busquedaInicial", "noValidating": "true",
+        "POS": "0", "MAX": "50", "TOTAL": "0", "layout": "busquedaisbn", "language": "es", "prev_layout": "busquedaisbn",
+    })
+    return parse_spain_details(_spain_page(SPAIN_DETAIL + "?" + query))
+
+
+# --- Searching every catalog at once ------------------------------------------------
+
+def _result_key(result):
+    return (_folded(result.get("title") or ""), _folded(result.get("author") or ""))
+
+
+def _same_edition(known, result):
+    """Editions from one catalog stay apart. Across catalogs, a match unless ISBN or year differ."""
+    if known["source"] == result["source"]:
+        return False
+    for field in ("isbn", "pub_year"):
+        if known.get(field) and result.get(field) and known[field] != result[field]:
+            return False
+    return True
+
+
+def sources_for(settings):
+    """The catalogs a search asks, in the order their results are shown.
+
+    The search language narrows them: Spain's ISBN agency only lists books
+    published in Spain, so it is asked only for Spanish or any language.
+    """
+    language = settings.get("search_language") or ""
+    sources = ["open_library"]
+    if settings.get("google_books_key"):
+        sources.append("google_books")
+    if settings.get("spain_isbn") and language in ("", "Spanish"):
+        sources.append("spain_isbn")
+    if language == "Spanish":
+        sources.reverse()
+    return sources
+
+
+SOURCE_NAMES = {"open_library": "Open Library", "google_books": "Google Books", "spain_isbn": "Spain's ISBN agency"}
+
+
+def search_books(query, settings=None):
+    """Results from every catalog in use, with a note for each one that failed.
+
+    Only fails as a whole when no catalog could be reached.
+    """
+    settings = settings or {}
+    isbn = _isbn_in(query)
+    language = settings.get("search_language") or ""
+    calls = {
+        "open_library": lambda: _open_library(query, isbn, language),
+        "google_books": lambda: _google_books(query, isbn, language, settings.get("google_books_key")),
+        "spain_isbn": lambda: _spain_isbn(query, isbn),
+    }
+    sources = sources_for(settings)
+    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+        futures = {source: pool.submit(calls[source]) for source in sources}
+    results, seen, notes, failed = [], {}, [], 0
+    for source in sources:
+        try:
+            found = futures[source].result()
+        except KeyRejected:
+            failed += 1
+            notes.append("Google Books refused your key. Check it in Settings.")
+            continue
+        except CatalogError:
+            failed += 1
+            notes.append("{} couldn't be reached.".format(SOURCE_NAMES[source]))
+            continue
+        for result in found:
+            if not result.get("title"):
+                continue
+            twin = next((known for known in seen.get(_result_key(result), []) if _same_edition(known, result)), None)
+            if twin is None:
+                seen.setdefault(_result_key(result), []).append(result)
+                results.append(result)
+                continue
+            # The same book from another catalog fills in what the first one lacked.
+            for field, value in result.items():
+                if twin.get(field) is None and value is not None:
+                    twin[field] = value
+    if failed == len(sources):
+        raise CatalogError("No catalog could be reached")
+    return {"results": results, "notes": notes}
 
 
 def _current_citizenship(claims):

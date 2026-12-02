@@ -1,65 +1,109 @@
 :root {
   color-scheme: light;
-  --page: #f9f9f7;
-  --surface: #fcfcfb;
-  --ink: #0b0b0b;
-  --ink-2: #52514e;
-  --muted: #6f6e68;
-  --axis-text: #898781;
-  --grid: #e1e0d9;
-  --baseline: #c3c2b7;
-  --border: rgba(11, 11, 11, 0.10);
-  --wash: rgba(11, 11, 11, 0.05);
-  --series-1: #2a78d6;
-  --critical: #d03b3b;
-  /* Sequential blue for the map, light (little) to dark (a lot). */
-  --map-0: #86b6ef;
-  --map-1: #5598e7;
-  --map-2: #2a78d6;
-  --map-3: #1c5cab;
-  --map-4: #0d366b;
-  /* Two compared series: bar colors, and darker text colors that stay readable. */
-  --cmp-0: #2a78d6;
-  --cmp-1: #eb6834;
-  --cmp-0-text: #256abf;
-  --cmp-1-text: #b34a1c;
-  --empty-bg: #fff3d1;
-  --empty-line: #c98a00;
-  --tip-bg: #0b0b0b;
-  --tip-ink: #f0efec;
-  --tip-ink-2: #c3c2b7;
+  /* A reading room: paper cards on a warm wall, leather spines and a wooden shelf. */
+  --page: #efe7d6;
+  --surface: #fbf7ee;
+  --ink: #2b2118;
+  --ink-2: #5b4a3a;
+  --muted: #6f5b49;
+  --axis-text: #7a6552;
+  --grid: #e6dcc6;
+  --rule: #e2d6bd;
+  --shelf: #7a5a34;
+  --brass: #7d5f24;
+  --border: rgba(90, 60, 30, 0.18);
+  --wash: rgba(120, 80, 30, 0.08);
+  --series-1: #9c4526;
+  --on-series-1: #ffffff;
+  --critical: #b3261e;
+  /* Sequential amber for the map: more books, darker and richer. */
+  --map-0: #d3a752;
+  --map-1: #b98a37;
+  --map-2: #9a6c25;
+  --map-3: #784e17;
+  --map-4: #52330b;
+  /* Two compared series, blue and orange, as the user chose, with darker text shades. */
+  --cmp-0: #2f6fc0;
+  --cmp-1: #c2571f;
+  --cmp-0-text: #255a9e;
+  --cmp-1-text: #9e4416;
+  --empty-bg: #fbecc4;
+  --empty-line: #b98a37;
+  --tip-bg: #2b2118;
+  --tip-ink: #fbf7ee;
+  --tip-ink-2: #d8ccb6;
+  --display: Baskerville, "Libre Caslon Text", "Iowan Old Style", Georgia, serif;
+  --body: Baskerville, "Libre Caslon Text", "Iowan Old Style", Georgia, serif;
+  --label: "Courier Prime", "Courier New", ui-monospace, monospace;
 }
+/* Dark follows the computer unless a theme is chosen in Settings. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --page: #0d0d0d;
-    --surface: #1a1a19;
-    --ink: #f0efec;
-    --ink-2: #c3c2b7;
-    --muted: #a3a29a;
-    --axis-text: #898781;
-    --grid: #2c2c2a;
-    --baseline: #383835;
-    --border: rgba(255, 255, 255, 0.10);
-    --wash: rgba(255, 255, 255, 0.07);
-    --series-1: #3987e5;
-    --critical: #e66767;
-    /* As in light mode, a lot is the most saturated blue, chosen by the user. */
-    --map-0: #cde2fb;
-    --map-1: #9ec5f4;
-    --map-2: #6da7ec;
-    --map-3: #3987e5;
-    --map-4: #256abf;
-    --cmp-0: #3987e5;
-    --cmp-1: #d95926;
-    --cmp-0-text: #6da7ec;
-    --cmp-1-text: #f07a48;
-    --empty-bg: rgba(224, 169, 59, 0.18);
-    --empty-line: #e0a93b;
-    --tip-bg: #f0efec;
-    --tip-ink: #0b0b0b;
-    --tip-ink-2: #52514e;
+    --page: #171512;
+    --surface: #211f1b;
+    --ink: #efe6d6;
+    --ink-2: #cdbfa9;
+    --muted: #a8988a;
+    --axis-text: #a8988a;
+    --grid: #36312a;
+    --rule: #36312a;
+    --shelf: #8f6c42;
+    --brass: #c9a45e;
+    --border: rgba(239, 230, 214, 0.12);
+    --wash: rgba(239, 230, 214, 0.07);
+    --series-1: #d07a52;
+    --on-series-1: #211f1b;
+    --critical: #ee7d6f;
+    /* As in light mode, more books is the richer amber, as the user chose for the map. */
+    --map-0: #f0dcb0;
+    --map-1: #e0bb72;
+    --map-2: #c99a45;
+    --map-3: #a97a2c;
+    --map-4: #85591a;
+    --cmp-0: #5b8fdb;
+    --cmp-1: #e07a3f;
+    --cmp-0-text: #8fb4ea;
+    --cmp-1-text: #f09a66;
+    --empty-bg: rgba(201, 164, 94, 0.16);
+    --empty-line: #c9a45e;
+    --tip-bg: #efe6d6;
+    --tip-ink: #211f1b;
+    --tip-ink-2: #5b4a3a;
   }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #171512;
+  --surface: #211f1b;
+  --ink: #efe6d6;
+  --ink-2: #cdbfa9;
+  --muted: #a8988a;
+  --axis-text: #a8988a;
+  --grid: #36312a;
+  --rule: #36312a;
+  --shelf: #8f6c42;
+  --brass: #c9a45e;
+  --border: rgba(239, 230, 214, 0.12);
+  --wash: rgba(239, 230, 214, 0.07);
+  --series-1: #d07a52;
+  --on-series-1: #211f1b;
+  --critical: #ee7d6f;
+  /* As in light mode, more books is the richer amber, as the user chose for the map. */
+  --map-0: #f0dcb0;
+  --map-1: #e0bb72;
+  --map-2: #c99a45;
+  --map-3: #a97a2c;
+  --map-4: #85591a;
+  --cmp-0: #5b8fdb;
+  --cmp-1: #e07a3f;
+  --cmp-0-text: #8fb4ea;
+  --cmp-1-text: #f09a66;
+  --empty-bg: rgba(201, 164, 94, 0.16);
+  --empty-line: #c9a45e;
+  --tip-bg: #efe6d6;
+  --tip-ink: #211f1b;
+  --tip-ink-2: #5b4a3a;
 }
 
 * { box-sizing: border-box; }
@@ -68,21 +112,23 @@ body {
   margin: 0;
   background: var(--page);
   color: var(--ink);
-  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 16px/1.45 var(--body);
 }
 h1, h2, h3 { margin: 0; font-weight: 600; }
+h1, h2 { font-family: var(--display); font-weight: 400; }
 .muted { color: var(--muted); }
 
 button, input, select, textarea { font: inherit; color: inherit; }
 button, input, select, textarea {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 5px;
   padding: 6px 10px;
 }
 button { cursor: pointer; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--series-1); }
 button:hover { background: var(--wash); }
-button.primary { background: var(--series-1); border-color: transparent; color: #fff; font-weight: 600; }
+button.primary { background: var(--series-1); border-color: transparent; color: var(--on-series-1); font-weight: 600; }
 button.primary:hover { filter: brightness(1.08); }
 button.ghost { background: none; border-color: transparent; padding: 2px 7px; color: var(--muted); }
 button.ghost:hover { background: var(--wash); color: var(--ink); }
@@ -96,13 +142,14 @@ button.danger { color: var(--critical); }
   gap: 24px;
   padding: 14px 24px;
   background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  /* A double rule, like the head of a printed page. */
+  border-bottom: 3px double var(--rule);
 }
-.topbar h1 { font-size: 18px; }
+.topbar h1 { font-size: 24px; letter-spacing: 0.01em; }
 .topbar nav { display: flex; gap: 4px; }
 .topbar nav a {
   padding: 5px 12px;
-  border-radius: 8px;
+  border-radius: 5px;
   color: var(--ink-2);
   text-decoration: none;
 }
@@ -160,7 +207,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 60px; }
   border-radius: 10px;
   margin-bottom: 8px;
 }
-.cover { width: 44px; height: 64px; border-radius: 4px; object-fit: cover; background: var(--wash); display: block; }
+.cover { width: 44px; height: 64px; border-radius: 2px; object-fit: cover; background: var(--wash); display: block; }
 .book-title {
   display: block;
   padding: 0;
@@ -176,9 +223,21 @@ main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 60px; }
 .empty { padding: 48px 20px; text-align: center; color: var(--muted); }
 
 .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
-.kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; }
-.kpi-label { color: var(--ink-2); font-size: 13.5px; }
-.kpi-value { font-size: 28px; font-weight: 600; line-height: 1.25; }
+/* Each total is an index card: a colored head rule, then faint ruled lines. */
+.kpi {
+  background-color: var(--surface);
+  background-image: linear-gradient(var(--series-1), var(--series-1)),
+    repeating-linear-gradient(transparent 0 21px, var(--rule) 21px 22px);
+  background-size: 100% 1px, 100% 100%;
+  background-position: 0 28px, 0 29px;
+  background-repeat: no-repeat;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 8px 14px 10px;
+  box-shadow: 0 1px 0 var(--rule);
+}
+.kpi-label { height: 22px; color: var(--muted); font: 700 11.5px/22px var(--label); letter-spacing: 0.12em; text-transform: uppercase; }
+.kpi-value { padding-top: 6px; font: 400 30px/1.2 var(--display); }
 
 .widgets {
   display: grid;
@@ -191,12 +250,12 @@ main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 60px; }
   min-width: 0;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 6px;
   padding: 14px 16px;
 }
 .card.full { grid-column: 1 / -1; }
 .card-head { display: flex; align-items: center; gap: 2px; margin-bottom: 10px; }
-.card-head h3 { font-size: 15px; margin-right: auto; }
+.card-head h3 { font-size: 16px; margin-right: auto; }
 .card-head button { font-size: 13px; }
 .card-edit { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; font-size: 14px; }
 .card-edit label { display: flex; align-items: center; gap: 6px; color: var(--ink-2); }
@@ -225,7 +284,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 60px; }
 .cmp-bar { height: 12px; border: 1.5px solid; border-radius: 0 4px 4px 0; }
 .cmp-bar.cmp-0, .cmp-swatch.cmp-0 { border-color: var(--cmp-0); background: color-mix(in srgb, var(--cmp-0) 16%, transparent); }
 .cmp-bar.cmp-1, .cmp-swatch.cmp-1 { border-color: var(--cmp-1); background: color-mix(in srgb, var(--cmp-1) 16%, transparent); }
-.cmp-value { font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cmp-value { font: 700 12.5px var(--label); white-space: nowrap; }
 .map-area.no-data, .map-swatch.no-data { fill: var(--grid); background: var(--grid); }
 .map-area.step-0, .map-swatch.step-0 { fill: var(--map-0); background: var(--map-0); }
 .map-area.step-1, .map-swatch.step-1 { fill: var(--map-1); background: var(--map-1); }
@@ -244,24 +303,27 @@ main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 60px; }
 .cal-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .cal-year { display: flex; align-items: center; gap: 6px; color: var(--ink-2); font-size: 13.5px; }
 .calendar { display: block; width: 100%; }
-.calendar text { fill: var(--axis-text); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.calendar text { fill: var(--axis-text); font: 11.5px var(--label); }
 .cal-month { fill: var(--wash); }
 .cal-bar { fill: var(--series-1); stroke: var(--surface); stroke-width: 1; }
 .cal-bar.ongoing { fill-opacity: 0.45; }
 .cal-bar.active { stroke: var(--ink); stroke-width: 1.5; }
 .cal-bar:focus { outline: none; }
 .column-chart { display: block; width: 100%; }
-.column-chart text { fill: var(--axis-text); font-size: 12px; font-variant-numeric: tabular-nums; }
+.column-chart text { fill: var(--axis-text); font: 12px var(--label); }
 .column-chart text.peak { fill: var(--ink); font-weight: 600; }
 .column-chart .grid { stroke: var(--grid); stroke-width: 1; }
-.column-chart .base { stroke: var(--baseline); stroke-width: 1; }
+.column-chart .shelf, .calendar .shelf { fill: var(--shelf); }
+.column-chart .spine-band { fill: var(--surface); opacity: 0.5; pointer-events: none; }
 .column-chart .bar { fill: var(--series-1); }
 .column-chart .hit { fill: transparent; outline: none; }
 .column-chart .slot:hover .bar,
 .column-chart .slot:focus-within .bar { opacity: 0.75; }
 .column-chart .hit:focus-visible { stroke: var(--series-1); stroke-width: 2; }
 
+/* Books lying flat against a wooden bookend. */
 .hbars { display: grid; gap: 2px; }
+.hbar-track { border-left: 4px solid var(--shelf); padding-left: 1px; }
 .hbar {
   display: grid;
   grid-template-columns: minmax(0, 150px) minmax(0, 1fr);
@@ -273,13 +335,18 @@ main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 60px; }
 .hbar:hover, .hbar:focus-visible { background: var(--wash); }
 .hbar-label { overflow: hidden; color: var(--ink-2); font-size: 13.5px; text-overflow: ellipsis; white-space: nowrap; }
 .hbar-track { display: flex; align-items: center; gap: 6px; }
-.hbar-bar { height: 14px; min-width: 2px; background: var(--series-1); border-radius: 0 4px 4px 0; }
-.hbar-value { font-size: 13px; font-variant-numeric: tabular-nums; }
+.hbar-bar { position: relative; height: 16px; min-width: 2px; background: var(--series-1); border-radius: 0 3px 3px 0; }
+/* A pale band near the end, like the title band on a spine. */
+.hbar-bar::after {
+  content: ""; position: absolute; top: 3px; bottom: 3px; right: 7px; width: 2px;
+  background: var(--surface); opacity: 0.5;
+}
+.hbar-value { font: 13px var(--label); }
 
 .data-table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .data-table th, .data-table td { padding: 4px 6px; border-bottom: 1px solid var(--grid); text-align: left; }
-.data-table th { color: var(--ink-2); font-weight: 500; }
-.data-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.data-table th { color: var(--muted); font: 700 11.5px var(--label); letter-spacing: 0.1em; text-transform: uppercase; }
+.data-table .num { text-align: right; font-family: var(--label); }
 .table-wrap { max-height: 300px; overflow-y: auto; }
 
 .tip {
@@ -293,7 +360,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 60px; }
   font-size: 13px;
 }
 .tip strong { display: block; color: var(--tip-ink); font-size: 15px; }
-.tip-share { display: block; color: var(--tip-ink-2); font-size: 12.5px; }
+.tip-share { display: block; color: var(--tip-ink-2); font: 12.5px var(--label); }
 
 .toast {
   position: fixed;
@@ -314,11 +381,11 @@ dialog {
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 6px;
 }
 dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-.dialog-head h2 { font-size: 18px; }
+.dialog-head h2 { font-size: 24px; }
 .lookup { display: flex; gap: 8px; }
 .lookup input { flex: 1; min-width: 0; }
 #lookup-status { margin: 8px 0; font-size: 14px; min-height: 1em; }
@@ -403,6 +470,35 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
 .reading-row input, .reading-row select { height: 36px; }
 .form-actions { display: flex; margin-top: 4px; }
 .error { margin: 0; color: var(--critical); font-size: 14px; }
+
+/* --- Settings --- */
+.settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; max-width: 720px; }
+.settings h2 { margin-bottom: 8px; font-size: 24px; }
+.hint { margin: 2px 0 10px; font-size: 14px; }
+.choice-row { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0; padding: 0; border: 0; }
+.choice-row legend { margin-bottom: 6px; color: var(--ink-2); font-size: 14px; }
+.choice-row label { display: flex; align-items: center; gap: 6px; }
+.settings-form { display: grid; gap: 12px; }
+.settings-form > label:first-child { display: grid; gap: 4px; max-width: 280px; color: var(--ink-2); font-size: 14px; }
+.settings-form .hint { margin-top: -6px; }
+.source { display: grid; gap: 3px; padding: 10px 0 0; border-top: 1px dashed var(--rule); }
+.source .muted { font-size: 14px; }
+label.source { grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 10px; }
+label.source input { margin: 4px 0 0; }
+label.source > span { display: grid; gap: 2px; }
+.source-head { display: flex; align-items: center; gap: 8px; }
+.source-head .info { color: var(--series-1); font-size: 14px; text-decoration: underline; }
+.key-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.key-row input { flex: 1; min-width: 220px; font-family: var(--label); }
+.help-popover {
+  width: min(520px, calc(100vw - 32px)); padding: 18px 20px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface); color: var(--ink); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+}
+.help-popover::backdrop { background: rgba(0, 0, 0, 0.3); }
+.help-popover h3 { font: 400 22px/1.2 var(--display); margin-bottom: 8px; }
+.help-popover ol { margin: 0 0 10px; padding-left: 22px; display: grid; gap: 6px; }
+.help-popover a { color: var(--series-1); }
+.help-popover p { font-size: 14px; }
 
 @media (max-width: 760px) {
   main { padding: 16px 16px 48px; }

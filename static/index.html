@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Book Tracker</title>
   <link rel="stylesheet" href="/style.css">
+  <!-- Applies the theme chosen in Settings before the page paints, so it doesn't flash. -->
+  <script>try { const theme = localStorage.getItem("theme"); if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme; } catch (error) {}</script>
 </head>
 <body>
   <header class="topbar">
@@ -13,6 +15,7 @@
       <a href="#library" data-view="library">Library</a>
       <a href="#dashboard" data-view="dashboard">Dashboard</a>
       <a href="#sagas" data-view="sagas">Sagas</a>
+      <a href="#settings" data-view="settings">Settings</a>
     </nav>
     <button id="add-book" class="primary">Add book</button>
     <button id="sync-kobo">Sync Kobo</button>
@@ -62,6 +65,67 @@
       <p id="sagas-summary" class="muted"></p>
       <div id="saga-list" class="sagas"></div>
       <div id="sagas-empty" class="empty" hidden>No sagas yet. Open a book and fill in its saga, or press Detect saga, and it will appear here.</div>
+    </section>
+
+    <section id="settings" hidden>
+      <div class="settings">
+        <article class="card">
+          <h2>Look</h2>
+          <fieldset class="choice-row" id="theme-choice">
+            <legend>Theme</legend>
+            <label><input type="radio" name="theme" value="auto"> Same as this computer</label>
+            <label><input type="radio" name="theme" value="dark"> Dark</label>
+            <label><input type="radio" name="theme" value="light"> Light</label>
+          </fieldset>
+          <p class="muted hint">Saved in this browser only.</p>
+        </article>
+
+        <article class="card">
+          <h2>Book catalogs</h2>
+          <p class="muted hint">Where Search looks for a book's details. Fewer catalogs means fewer requests and faster answers.</p>
+          <form id="catalog-settings" class="settings-form">
+            <label>Search language
+              <select name="search_language" id="search-language"></select>
+            </label>
+            <p class="muted hint">Asks for editions in this language. Spain's ISBN agency is only asked for Spanish or any language.</p>
+            <div class="source">
+              <strong>Open Library</strong>
+              <span class="muted">Always used. Free, no key needed.</span>
+            </div>
+            <label class="check source">
+              <input type="checkbox" name="spain_isbn" id="spain-isbn">
+              <span><strong>Spain's ISBN agency</strong>
+                <span class="muted">Books published in Spain, every edition, with its publisher. Free, no key needed.</span></span>
+            </label>
+            <div class="source">
+              <div class="source-head">
+                <strong>Google Books</strong>
+                <button type="button" class="ghost info" popovertarget="google-help" aria-label="How to get a Google Books key">How do I get a key?</button>
+              </div>
+              <span class="muted" id="google-key-status" role="status"></span>
+              <div class="key-row">
+                <input type="password" id="google-key" autocomplete="off" spellcheck="false" placeholder="Paste your API key" aria-label="Google Books API key">
+                <button type="button" id="google-key-save">Save key</button>
+                <button type="button" id="google-key-remove" class="danger" hidden>Remove</button>
+              </div>
+            </div>
+            <p id="settings-error" class="error" role="alert" hidden></p>
+          </form>
+        </article>
+      </div>
+      <div id="google-help" popover class="help-popover">
+        <h3>Getting a free Google Books key</h3>
+        <ol>
+          <li>Open the <a href="https://console.cloud.google.com/apis/library/books.googleapis.com" target="_blank" rel="noopener noreferrer">Books API page in Google Cloud</a> and sign in with any Google account.</li>
+          <li>If it asks, create a project. Any name works, like “Book Tracker”.</li>
+          <li>Press <strong>Enable</strong>.</li>
+          <li>Go to <strong>APIs &amp; Services → Credentials</strong>, then <strong>Create credentials → API key</strong>.</li>
+          <li>Recommended: edit the key, and under <strong>API restrictions</strong> choose <strong>Restrict key → Books API</strong>, so it can't be used for anything else.</li>
+          <li>Copy the key and paste it here.</li>
+        </ol>
+        <p class="muted">It's free, with about 1,000 searches a day, and no card is needed. The key is your own: it stays in your library on this computer, is never shown again in full, and never goes into the project's code.</p>
+        <button type="button" popovertarget="google-help" popovertargetaction="hide">Close</button>
+      </div>
     </section>
   </main>
 
