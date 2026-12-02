@@ -20,6 +20,7 @@ scripts/setup.sh            # once per clone, turns on the git hooks
 - `kobo.py`: reads titles and status from a Kobo over USB. It must never write to the device.
 - `places.py` and `static/world.json`: country names, continents and map outlines. Rebuild the map file with `python3 -B scripts/build_world_map.py`, which downloads public-domain Natural Earth data.
 - `static/`: the interface in plain JavaScript. Page content is set with `textContent`, because book titles come from outside.
+- `static/i18n.js`: the interface in English or Spanish. Write every visible sentence in English through `t()`, and stored values like genres through `tv()`, then add the Spanish line to `ES` or `ES_VALUES`.
 - `docs/DIARY.md`: progress, pending work and the handoff between sessions.
 
 To add a dashboard breakdown, add one entry to `DIMENSIONS` in `store.py`. Prefer this over chart-specific code. Schema changes need a migration in `init_db` using `PRAGMA user_version`, so the user's existing library survives.

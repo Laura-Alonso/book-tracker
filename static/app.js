@@ -16,12 +16,10 @@ const state = {
   selected: new Set(),
   visibleIds: [],
   tableOpen: new Set(),
-  editOpen: new Set(),
   editingBook: null,
 };
 
 const TOP_BARS = 10;
-const FULL_WIDTH_FROM = 30;
 const KEYBOARD_MARK_LIMIT = 40;
 const NO_ORIGIN = "none";
 const EARLIEST_DATE = "1900-01-01";
@@ -53,6 +51,94 @@ function s(tag, attrs = {}, ...children) {
   return node;
 }
 
+// --- Icons -----------------------------------------------------------------
+//
+// Drawn here on a 24-unit grid, stroked with the text color, so they follow the theme.
+
+function gearPath() {
+  const points = [];
+  for (let i = 0; i < 16; i++) {
+    const angle = (i / 16) * Math.PI * 2 - Math.PI / 16;
+    const radius = i % 2 ? 7.2 : 9.6;
+    const spread = i % 2 ? 0.16 : 0.14;
+    for (const side of [-1, 1]) {
+      const a = angle + side * spread;
+      points.push(`${(12 + radius * Math.cos(a)).toFixed(2)},${(12 + radius * Math.sin(a)).toFixed(2)}`);
+    }
+  }
+  return `M${points.join("L")}Z`;
+}
+
+function sunRays() {
+  return Array.from({ length: 8 }, (_, i) => {
+    const a = (i / 8) * Math.PI * 2;
+    const at = (r) => `${(12 + r * Math.cos(a)).toFixed(2)},${(12 + r * Math.sin(a)).toFixed(2)}`;
+    return `M${at(7.5)}L${at(10)}`;
+  }).join("");
+}
+
+const ICONS = {
+  book: ["M3 5.5C6 4.5 9 4.8 12 6.5c3-1.7 6-2 9-1v13c-3-1-6-.7-9 1-3-1.7-6-2-9-1z", "M12 6.5v13"],
+  plus: ["M12 5v14", "M5 12h14"],
+  close: ["M6 6l12 12", "M18 6L6 18"],
+  gear: [gearPath(), "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z"],
+  sun: ["M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8z", sunRays()],
+  moon: ["M20 14.5A8.5 8.5 0 1 1 9.5 4a6.8 6.8 0 0 0 10.5 10.5z"],
+  sync: ["M4.5 12a7.5 7.5 0 0 1 13-5.1", "M19.5 12a7.5 7.5 0 0 1-13 5.1", "M17.5 3v4h-4", "M6.5 21v-4h4"],
+  search: ["M11 4.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13z", "M16 16l4.5 4.5"],
+  trash: ["M4 7h16", "M9.5 7V4.5h5V7", "M6.5 7l1 13h9l1-13", "M10 11v5.5", "M14 11v5.5"],
+  table: ["M4 5h16v14H4z", "M4 10h16", "M4 14.5h16", "M10 10v9"],
+  chart: ["M4 20h16", "M7 20v-7", "M12 20V6", "M17 20v-10"],
+  edit: ["M4 20l1-4.5L15.5 5a2.1 2.1 0 0 1 3 3L8 18.5z", "M13.5 7l3 3"],
+  left: ["M15 6l-6 6 6 6"],
+  right: ["M9 6l6 6-6 6"],
+  down: ["M6 9l6 6 6-6"],
+  check: ["M5 12.5l4.5 4.5L19 7.5"],
+  warning: ["M12 4l9 16H3z", "M12 10v4.5", "M12 17.2v.3"],
+  calendar: ["M4 6h16v14H4z", "M4 10.5h16", "M8.5 3.5v5", "M15.5 3.5v5"],
+  back: ["M19 12H5", "M11 6l-6 6 6 6"],
+  medal: ["M12 9.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11z", "M12 12.3l.9 1.8 2 .3-1.45 1.4.35 2-1.8-.95-1.8.95.35-2-1.45-1.4 2-.3z", "M8.5 10.5L6 3.5h4l2 4.5", "M15.5 10.5L18 3.5h-4l-1.1 2.5"],
+  star: ["M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4.1-4 5.7-.8z"],
+};
+
+function icon(name) {
+  return s("svg", { class: `icon icon-${name}`, viewBox: "0 0 24 24", "aria-hidden": "true", focusable: "false" },
+    ...ICONS[name].map((d) => s("path", { d })));
+}
+
+function fillIcons(root = document) {
+  root.querySelectorAll("[data-icon]").forEach((slot) => {
+    slot.replaceWith(icon(slot.dataset.icon));
+  });
+}
+
+// A button that shows only an icon. Its name is read aloud and shown on hover.
+function iconButton(name, label, onclick, extra = {}) {
+  return h("button", { type: "button", class: "icon-button", "aria-label": label, "data-tip": label, onclick, ...extra }, icon(name));
+}
+
+// --- In-page confirmation ---------------------------------------------------
+//
+// Replaces the browser's own confirm box. Resolves true only when confirmed.
+
+function askConfirm({ title, message, items = [], confirmLabel = t("OK"), danger = false }) {
+  const dialog = $("#confirm-dialog");
+  $("#confirm-title").textContent = title;
+  $("#confirm-message").textContent = message;
+  const list = $("#confirm-list");
+  list.replaceChildren(...items.map((text) => h("li", { text })));
+  list.hidden = !items.length;
+  const ok = $("#confirm-ok");
+  ok.textContent = confirmLabel;
+  ok.className = danger ? "primary danger-fill" : "primary";
+  dialog.returnValue = "";
+  dialog.showModal();
+  $("#confirm-cancel").focus();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
+  });
+}
+
 async function api(path, method = "GET", body) {
   const options = { method };
   if (body !== undefined) {
@@ -62,7 +148,7 @@ async function api(path, method = "GET", body) {
   const response = await fetch(path, options);
   const data = await response.json();
   if (!response.ok) {
-    const error = new Error(data.error || "Request failed");
+    const error = new Error(t(data.error || "Request failed"));
     // Batch actions list the books that broke a rule.
     error.problems = data.problems || [];
     throw error;
@@ -73,7 +159,7 @@ async function api(path, method = "GET", body) {
 let toastTimer;
 function toast(message) {
   const box = $("#toast");
-  box.textContent = message;
+  box.replaceChildren(icon("check"), h("span", { text: message }));
   box.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { box.hidden = true; }, 5000);
@@ -85,39 +171,50 @@ const today = () => {
   return now.toISOString().slice(0, 10);
 };
 const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
-const num = (value) => Number(value).toLocaleString("en-US");
+// A status like "read" as the reader sees it, in their language.
+const statusName = (status) => tv(capitalize(status));
+const num = (value) => Number(value).toLocaleString(locale());
 
 function formatValue(value, metric) {
   if (value === null || value === undefined) return "–";
-  if (metric === "avg_rating") return Number(value).toFixed(1);
+  if (metric === "avg_rating") return Number(value).toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   return num(value);
 }
 
 function metricUnit(value, metric) {
-  if (metric === "books") return value === 1 ? "book" : "books";
-  if (metric === "reads") return value === 1 ? "time" : "times";
-  if (metric === "pages" || metric === "avg_pages") return value === 1 ? "page" : "pages";
+  if (metric === "books") return t(value === 1 ? "book" : "books");
+  if (metric === "reads") return t(value === 1 ? "reading" : "readings");
+  if (metric === "pages" || metric === "avg_pages") return t(value === 1 ? "page" : "pages");
   return "★";
 }
 
 // --- Navigation ------------------------------------------------------------
 
-const VIEWS = ["library", "dashboard", "sagas", "settings"];
+const VIEWS = ["dashboard", "library", "sagas", "challenges", "book"];
 
+// The dashboard is the home page. A book's own page is #book/<id>.
 function currentView() {
   const view = location.hash.slice(1);
-  return VIEWS.includes(view) ? view : "library";
+  if (/^book\/\d+$/.test(view)) return "book";
+  return VIEWS.includes(view) && view !== "book" ? view : "dashboard";
 }
+
+const currentBookId = () => Number(location.hash.split("/")[1]);
+const goToBook = (book) => { location.hash = `#book/${book.id}`; };
 
 function showView() {
   const view = currentView();
   for (const name of VIEWS) $("#" + name).hidden = name !== view;
+  // A book's page belongs to the library.
+  const section = view === "book" ? "library" : view;
   document.querySelectorAll("nav a").forEach((link) => {
-    link.classList.toggle("active", link.dataset.view === view);
+    link.classList.toggle("active", link.dataset.view === section);
   });
+  if (view !== "book") document.title = "Book Tracker";
   if (view === "dashboard") loadDashboard();
   else if (view === "sagas") renderSagas();
-  else if (view === "settings") loadSettings();
+  else if (view === "book") renderBookPage();
+  else if (view === "challenges") renderChallenges();
   else renderLibrary();
 }
 
@@ -130,12 +227,8 @@ async function refresh() {
 
 function fillDatalists() {
   form.elements.language.replaceChildren(
-    h("option", { value: "", text: "Not set" }),
-    ...alphabetical(state.meta.languages).map((value) => h("option", { value, text: value })));
-  $("#saga-options").replaceChildren(...state.meta.sagas.map((value) => h("option", { value })));
-  $("#country-options").replaceChildren(...state.meta.countries.map((value) => h("option", { value })));
-  $("#place-options").replaceChildren(...state.meta.places.map((value) => h("option", { value })));
-  $("#origin-options").replaceChildren(...state.meta.origin_details.map((value) => h("option", { value })));
+    h("option", { value: "", text: t("Not set") }),
+    ...byLabel(state.meta.languages.map((value) => ({ value, label: tv(value) }))).map(({ value, label }) => h("option", { value, text: label })));
 }
 
 // --- Library ---------------------------------------------------------------
@@ -158,8 +251,9 @@ function renderLibrary() {
     .sort(SORTERS[state.libSort]);
 
   const pages = visible.reduce((sum, book) => sum + (book.pages || 0), 0);
-  const noun = visible.length === 1 ? "book" : "books";
-  $("#lib-summary").textContent = visible.length ? `${num(visible.length)} ${noun} · ${num(pages)} pages` : "";
+  $("#lib-summary").textContent = visible.length
+    ? t(visible.length === 1 ? "{n} book · {pages} pages" : "{n} books · {pages} pages", { n: num(visible.length), pages: num(pages) })
+    : "";
   // Books that leave the view are unchecked, so an action never reaches a book you can't see.
   state.visibleIds = visible.map((book) => book.id);
   const inView = new Set(state.visibleIds);
@@ -169,7 +263,7 @@ function renderLibrary() {
 
   const empty = $("#lib-empty");
   empty.hidden = visible.length > 0;
-  empty.textContent = state.books.length ? "No books match this view." : "Your library is empty. Add your first book to get started.";
+  empty.textContent = t(state.books.length ? "No books match this view." : "Your library is empty. Add your first book to get started.");
 }
 
 // --- Selecting several books ---------------------------------------------------
@@ -185,7 +279,7 @@ function updateSelection() {
   all.checked = count > 0 && count === state.visibleIds.length;
   all.indeterminate = count > 0 && count < state.visibleIds.length;
   $("#selection-bar").hidden = count === 0;
-  $("#selection-count").textContent = `${num(count)} selected`;
+  $("#selection-count").textContent = t("{n} selected", { n: num(count) });
   document.querySelectorAll("#book-list .book").forEach((row) => {
     row.classList.toggle("selected", state.selected.has(Number(row.dataset.id)));
   });
@@ -211,23 +305,28 @@ function clearSelection() {
   renderLibrary();
 }
 
-// "“A”, “B”, “C” and 9 more", so a confirmation shows what it is about.
+// The first few titles and "and 9 more", so a confirmation shows what it is about.
 function someTitles(books, shown = 3) {
-  const names = books.slice(0, shown).map((book) => `“${book.title}”`).join(", ");
-  return books.length > shown ? `${names} and ${num(books.length - shown)} more` : names;
+  const names = books.slice(0, shown).map((book) => book.title);
+  return books.length > shown ? [...names, t("and {n} more", { n: num(books.length - shown) })] : names;
 }
 
 async function deleteSelected() {
   const books = selectedBooks();
   if (!books.length) return;
-  const question = books.length === 1
-    ? `Delete “${books[0].title}”? This can't be undone.`
-    : `Delete ${num(books.length)} books? This can't be undone.\n\n${someTitles(books)}.`;
-  if (!confirm(question)) return;
+  const several = books.length > 1;
+  const confirmed = await askConfirm({
+    title: several ? t("Delete {n} books?", { n: num(books.length) }) : t("Delete this book?"),
+    message: several ? t("These books and their readings will be removed. This can't be undone.") : t("“{title}” and its readings will be removed. This can't be undone.", { title: books[0].title }),
+    items: several ? someTitles(books, 5) : [],
+    confirmLabel: several ? t("Delete {n} books", { n: num(books.length) }) : t("Delete book"),
+    danger: true,
+  });
+  if (!confirmed) return;
   try {
     const { deleted } = await api("/api/books/batch/delete", "POST", { ids: books.map((book) => book.id) });
     state.selected.clear();
-    toast(`Deleted ${num(deleted)} ${deleted === 1 ? "book" : "books"}.`);
+    toast(t(deleted === 1 ? "Deleted 1 book." : "Deleted {n} books.", { n: num(deleted) }));
   } catch (error) {
     toast(error.message);
   }
@@ -246,7 +345,7 @@ function openBatchDialog() {
   if (!count) return;
   batchForm.reset();
   batchForm.elements.finished_on.max = today();
-  $("#batch-title").textContent = `Change status of ${num(count)} ${count === 1 ? "book" : "books"}`;
+  $("#batch-title").textContent = t(count === 1 ? "Change status of 1 book" : "Change status of {n} books", { n: num(count) });
   showBatchProblems([]);
   batchStatusChanged();
   $("#batch-dialog").showModal();
@@ -256,8 +355,8 @@ function batchStatusChanged() {
   const status = batchForm.elements.status.value;
   $("#batch-date").hidden = status !== "read";
   const already = selectedBooks().filter((book) => book.status === status).length;
-  const notes = [BATCH_HINTS[status]];
-  if (already) notes.push(`${num(already)} already ${already === 1 ? "has" : "have"} this status and won't change.`);
+  const notes = [t(BATCH_HINTS[status])];
+  if (already) notes.push(t(already === 1 ? "1 already has this status and won't change." : "{n} already have this status and won't change.", { n: num(already) }));
   $("#batch-hint").textContent = status ? notes.join(" ") : "";
   showBatchProblems([]);
 }
@@ -273,7 +372,7 @@ function showBatchProblems(problems, message) {
   const shown = 8;
   const items = problems.slice(0, shown).map((problem) =>
     h("li", {}, h("strong", { text: problem.title }), ` · ${problem.error}`));
-  if (problems.length > shown) items.push(h("li", { text: `and ${num(problems.length - shown)} more` }));
+  if (problems.length > shown) items.push(h("li", { text: t("and {n} more", { n: num(problems.length - shown) }) }));
   box.replaceChildren(h("p", { text: message }), h("ul", {}, ...items));
 }
 
@@ -287,14 +386,18 @@ function showBatchError(message) {
 async function applyBatchStatus(event) {
   if (event) event.preventDefault();
   const status = batchForm.elements.status.value;
+  if (!status) {
+    showBatchError(t("Choose the new status first."));
+    return;
+  }
   const body = { ids: [...state.selected], status };
   if (status === "read" && batchForm.elements.finished_on.value) body.finished_on = batchForm.elements.finished_on.value;
   try {
     const { updated, unchanged } = await api("/api/books/batch/status", "POST", body);
     $("#batch-dialog").close();
     state.selected.clear();
-    const kept = unchanged ? `, ${num(unchanged)} already had it` : "";
-    toast(`Marked ${num(updated)} as ${capitalize(status)}${kept}.`);
+    const vars = { n: num(updated), status: statusName(status), kept: num(unchanged) };
+    toast(t(unchanged ? "Marked {n} as {status}, {kept} already had it." : "Marked {n} as {status}.", vars));
     await refresh();
   } catch (error) {
     if (error.problems && error.problems.length) showBatchProblems(error.problems, `${error.message}:`);
@@ -307,7 +410,7 @@ async function skipBatchProblems() {
   for (const problem of batchProblems) state.selected.delete(problem.id);
   renderLibrary();
   const count = state.selected.size;
-  $("#batch-title").textContent = `Change status of ${num(count)} ${count === 1 ? "book" : "books"}`;
+  $("#batch-title").textContent = t(count === 1 ? "Change status of 1 book" : "Change status of {n} books", { n: num(count) });
   await applyBatchStatus();
 }
 
@@ -322,7 +425,7 @@ function renderStatusTabs() {
     counts[status] = state.books.filter((book) => book.status === status).length;
   }
   const tabs = ["all", ...state.meta.statuses, "review"].map((status) => h("button", {
-    text: `${status === "review" ? "To review" : capitalize(status)} ${counts[status]}`,
+    text: `${status === "review" ? t("To review") : status === "all" ? t("All") : statusName(status)} ${counts[status]}`,
     "aria-pressed": String(state.libStatus === status),
     onclick: () => { state.libStatus = status; renderLibrary(); },
   }));
@@ -338,50 +441,58 @@ function coverImage(url) {
 
 function bookRow(book) {
   const details = [
-    book.author, book.author_nobel ? "Nobel Prize" : null, book.pub_year, book.pages ? `${num(book.pages)} pages` : null,
-    book.category, book.genre, sagaText(book), book.language, book.country, originText(book),
+    book.author, book.author_nobel ? t("Nobel Prize") : null, book.pub_year, book.pages ? t("{n} pages", { n: num(book.pages) }) : null,
+    tv(book.category), tv(book.genre), sagaText(book), tv(book.language), book.country, originText(book),
   ].filter(Boolean).join(" · ");
   const history = readingSummary(book);
 
   const statusSelect = h("select", {
-    "aria-label": `Status of ${book.title}`,
+    "aria-label": t("Status of {title}", { title: book.title }),
     onchange: (event) => changeStatus(book, event.target.value),
-  }, ...alphabetical(state.meta.statuses).map((status) => h("option", { value: status, text: capitalize(status), selected: status === book.status })));
+  }, ...statusOptions(book.status));
 
   const check = h("input", {
     type: "checkbox",
     class: "book-check",
     checked: state.selected.has(book.id),
-    "aria-label": `Select ${book.title}`,
+    "aria-label": t("Select {title}", { title: book.title }),
     onchange: (event) => toggleBook(book.id, event.target.checked),
   });
 
   return h("li", { class: "book", "data-id": String(book.id) },
     check,
-    coverImage(book.cover_url),
+    h("a", { class: "cover-link", href: `#book/${book.id}`, tabIndex: -1, "aria-hidden": "true" }, coverImage(book.cover_url)),
     h("div", {},
-      h("button", { class: "book-title", text: book.title, onclick: () => openBookDialog(book) }),
-      book.needs_review ? h("span", { class: "review-badge", text: "To review" }) : null,
+      h("a", { class: "book-title", text: book.title, href: `#book/${book.id}` }),
+      book.needs_review ? h("span", { class: "review-badge", text: t("To review") }) : null,
       h("div", { class: "book-meta", text: details }),
       history ? h("div", { class: "book-meta", text: history }) : null,
       book.quote ? h("div", { class: "book-quote", text: `“${book.quote}”` }) : null),
-    h("span", { class: "rating", text: book.rating ? `${book.rating} ★` : "" }),
+    h("span", { class: "rating", text: book.rating ? `${formatValue(book.rating, "avg_rating")} ★` : "" }),
     statusSelect);
 }
 
+// The statuses as options, in alphabetical order of the reader's language.
+function statusOptions(selected) {
+  return byLabel(state.meta.statuses.map((value) => ({ value, label: statusName(value) })))
+    .map(({ value, label }) => h("option", { value, text: label, selected: value === selected }));
+}
+
 function originText(book) {
-  const kind = book.origin && book.origin !== NO_ORIGIN ? capitalize(book.origin) : "";
+  const kind = book.origin && book.origin !== NO_ORIGIN ? tv(capitalize(book.origin)) : "";
   const detail = book.origin_detail === NO_ORIGIN ? null : book.origin_detail;
   if (!detail) return kind || null;
-  return kind ? `${kind} from ${detail}` : `From ${detail}`;
+  return kind ? t("{kind} from {who}", { kind, who: detail }) : t("From {who}", { who: detail });
 }
 
 function readingSummary(book) {
   const finished = book.readings.filter((reading) => reading.finished_on);
   if (!finished.length) return null;
   const last = finished[finished.length - 1];
-  const count = finished.length > 1 ? `Read ${finished.length} times, last on ${last.finished_on}` : `Finished ${last.finished_on}`;
-  return [count, last.place, last.format].filter(Boolean).join(" · ");
+  const count = finished.length > 1
+    ? t("Read {n} times, last on {date}", { n: finished.length, date: shortDate(last.finished_on) })
+    : t("Finished {date}", { date: shortDate(last.finished_on) });
+  return [count, last.place, tv(last.format)].filter(Boolean).join(" · ");
 }
 
 async function changeStatus(book, status) {
@@ -400,6 +511,242 @@ async function changeStatus(book, status) {
     toast(error.message);
   }
   await refresh();
+}
+
+// --- Challenges --------------------------------------------------------------
+//
+// A sticker album: one slot per Nobel laureate in Literature, oldest first.
+// Reading a book by that author sticks its cover in the slot.
+
+let nobelList = null;
+let nobelLoading = false;
+let albumFilter = "all";
+
+const nameTokens = (name) => nameKey(name || "").replace(/[^\p{L}\p{N} ]+/gu, " ").split(" ").filter(Boolean);
+
+// A book is by a laureate when the names match, ignoring accents, middle names
+// in either direction and the order of nothing else. "Author B" matches
+// "Author B" and a full name that contains it.
+function writesAs(authorTokens, laureate) {
+  if (!authorTokens.length) return false;
+  const known = nameTokens(laureate.name);
+  const full = nameTokens(laureate.full_name);
+  const has = (words, inside) => words.every((word) => inside.includes(word));
+  return has(known, authorTokens) || (authorTokens.length >= 2 && (has(authorTokens, full) || has(authorTokens, known)));
+}
+
+// Read books first, then the one being read, then any other.
+const STICKER_ORDER = { read: 0, reading: 1, pending: 2, abandoned: 3 };
+
+function laureateBooks(laureate, authors) {
+  return state.books
+    .filter((book) => writesAs(authors.get(book.id), laureate))
+    .sort((a, b) => STICKER_ORDER[a.status] - STICKER_ORDER[b.status]);
+}
+
+async function loadNobelList(refresh) {
+  if (nobelLoading) return;
+  nobelLoading = true;
+  try {
+    nobelList = await api(`/api/challenges/nobel${refresh ? "?refresh=1" : ""}`);
+  } catch (error) {
+    nobelList = { error: error.message };
+  } finally {
+    nobelLoading = false;
+  }
+  if (currentView() === "challenges") renderChallenges();
+}
+
+function renderChallenges() {
+  if (!nobelList && !nobelLoading) loadNobelList(false);
+  $("#challenge-list").replaceChildren(nobelChallenge());
+}
+
+function stickerSlot(laureate, books) {
+  const book = books[0];
+  const read = book && book.status === "read";
+  const number = h("span", { class: "sticker-number", text: String(laureate.year) });
+  const caption = h("span", { class: "sticker-name", text: laureate.name });
+  if (read) {
+    const face = book.cover_url
+      ? coverImage(book.cover_url)
+      : h("div", { class: "sticker-cover" }, h("span", { class: "sticker-cover-title", text: book.title }), h("span", { class: "sticker-cover-author", text: book.author || "" }));
+    face.classList.add("sticker-face");
+    // Each sticker sits a little crooked, as if stuck by hand. The tilt comes from the year, so it stays put.
+    const tilt = (((laureate.year * 37) % 7) - 3) * 0.45;
+    return h("a", { class: "sticker filled", href: `#book/${book.id}`, "data-tip": book.title, style: `--tilt:${tilt}deg`,
+      "aria-label": t("{year}, {name}: read “{title}”", { year: laureate.year, name: laureate.name, title: book.title }) },
+      face, h("span", { class: "sticker-label" }, number, caption));
+  }
+  const note = book ? h("span", { class: `sticker-note status-${book.status}`, text: statusName(book.status) }) : null;
+  return h(book ? "a" : "div", {
+    class: "sticker empty", ...(book ? { href: `#book/${book.id}`, "data-tip": book.title } : {}),
+    "aria-label": book ? t("{year}, {name}: “{title}”, {status}", { year: laureate.year, name: laureate.name, title: book.title, status: statusName(book.status) })
+      : t("{year}, {name}: not read yet", { year: laureate.year, name: laureate.name }),
+  }, h("span", { class: "sticker-year", text: String(laureate.year) }), note, caption);
+}
+
+function nobelChallenge() {
+  const head = h("div", { class: "challenge-head" },
+    h("div", {},
+      h("h3", { text: t("A book by every Nobel laureate in Literature") }),
+      h("p", { class: "muted", text: t("Read at least one book by each winner. Each one you read sticks its cover in the album.") })));
+  if (!nobelList || nobelLoading) {
+    return h("section", { class: "card challenge" }, head, h("p", { class: "chart-empty", text: t("Getting the list of laureates…") }));
+  }
+  if (nobelList.error) {
+    return h("section", { class: "card challenge" }, head, h("p", { class: "chart-empty", text: t("Couldn't get the list of laureates: {error}", { error: t(nobelList.error) }) }),
+      h("button", { type: "button", class: "secondary", text: t("Try again"), onclick: () => loadNobelList(true) }));
+  }
+  const authors = new Map(state.books.map((book) => [book.id, nameTokens(book.author)]));
+  const slots = nobelList.items.map((laureate) => ({ laureate, books: laureateBooks(laureate, authors) }));
+  const done = slots.filter((slot) => slot.books[0] && slot.books[0].status === "read").length;
+  const total = slots.length;
+  const shown = slots.filter((slot) => {
+    const read = slot.books[0] && slot.books[0].status === "read";
+    return albumFilter === "all" || (albumFilter === "read" ? read : !read);
+  });
+  const tab = (id, label, count) => h("button", {
+    type: "button", "aria-pressed": String(albumFilter === id), text: `${label} ${num(count)}`,
+    onclick: () => { albumFilter = id; renderChallenges(); },
+  });
+  return h("section", { class: "card challenge" },
+    head,
+    h("div", { class: "challenge-progress" },
+      h("p", {}, h("strong", { text: num(done) }), ` ${t("of {total} laureates read", { total: num(total) })}`),
+      h("div", { class: "saga-progress", role: "img", "aria-label": t("{done} of {total} laureates read", { done, total }) },
+        h("div", { class: "saga-progress-bar", style: `width:${total ? (done / total) * 100 : 0}%` }))),
+    h("div", { class: "challenge-bar" },
+      h("div", { class: "tabs", role: "group", "aria-label": t("Show") },
+        tab("all", t("All"), total), tab("read", t("Already read"), done), tab("missing", t("Missing"), total - done))),
+    shown.length
+      ? h("div", { class: "album" }, ...shown.map((slot) => stickerSlot(slot.laureate, slot.books)))
+      : h("p", { class: "chart-empty", text: t(albumFilter === "read" ? "None read yet. The first one is waiting." : "All read. Congratulations!") }),
+    h("p", { class: "saga-source" }, t("List from the Nobel Prize, checked {date}. ", { date: shortDate(nobelList.fetched_at) }),
+      h("button", { type: "button", class: "ghost saga-refresh", text: t("Refresh"), onclick: () => loadNobelList(true) })));
+}
+
+// --- A book's own page -----------------------------------------------------
+
+function detailRow(label, value) {
+  if (value === null || value === undefined || value === "") return null;
+  return h("div", { class: "detail" }, h("dt", { text: label }), h("dd", { text: String(value) }));
+}
+
+function readingDays(reading) {
+  if (!reading.started_on || !reading.finished_on) return null;
+  return Math.round((parseDay(reading.finished_on) - parseDay(reading.started_on)) / DAY_MS) + 1;
+}
+
+function readingItem(reading, index) {
+  const days = readingDays(reading);
+  let when;
+  if (reading.started_on && reading.finished_on) when = `${shortDate(reading.started_on)} – ${shortDate(reading.finished_on)}`;
+  else if (reading.finished_on) when = t("Finished {date}", { date: shortDate(reading.finished_on) });
+  else if (reading.started_on) when = t("Started {date}, not finished", { date: shortDate(reading.started_on) });
+  else when = t("No dates");
+  const extra = [days ? t(days === 1 ? "1 day" : "{n} days", { n: num(days) }) : null, reading.place, tv(reading.format)].filter(Boolean).join(" · ");
+  return h("li", { class: "reading-item" },
+    h("span", { class: "reading-index", text: String(index + 1) }),
+    h("div", {}, h("div", { class: "reading-when", text: when }), extra ? h("div", { class: "muted", text: extra }) : null));
+}
+
+// Each star is filled as far as the rating reaches, so 4.5 shows four and a half.
+function ratingStars(rating) {
+  return h("span", { class: "stars", role: "img", "aria-label": t("Rated {rating} out of 5", { rating: formatValue(rating, "avg_rating") }) },
+    ...Array.from({ length: 5 }, (_, i) => {
+      const filled = Math.max(0, Math.min(1, rating - i));
+      const top = h("span", { class: "star-fill", style: `width:${filled * 100}%` }, icon("star"));
+      return h("span", { class: "star" }, icon("star"), top);
+    }),
+    h("span", { class: "stars-value", text: formatValue(rating, "avg_rating") }));
+}
+
+async function deleteFromPage(book) {
+  const confirmed = await askConfirm({
+    title: t("Delete this book?"),
+    message: t("“{title}” and its readings will be removed. This can't be undone.", { title: book.title }),
+    confirmLabel: t("Delete book"),
+    danger: true,
+  });
+  if (!confirmed) return;
+  try {
+    await api(`/api/books/${book.id}`, "DELETE");
+    location.hash = "#library";
+    toast(t("Deleted “{title}”.", { title: book.title }));
+    await refresh();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function renderBookPage() {
+  const page = $("#book-page");
+  const book = state.books.find((item) => item.id === currentBookId());
+  const back = h("a", { class: "back-link", href: "#library" }, icon("back"), t("Library"));
+  if (!book) {
+    page.replaceChildren(back, h("div", { class: "empty card", text: t("This book isn't in your library any more.") }));
+    return;
+  }
+  document.title = `${book.title} · Book Tracker`;
+  const status = h("select", {
+    "aria-label": t("Status"),
+    onchange: (event) => changeStatus(book, event.target.value),
+  }, ...statusOptions(book.status));
+
+  const saga = book.saga
+    ? h("a", { class: "book-saga", href: "#sagas" }, book.saga_number === null ? book.saga : t("{saga} · Book {number}", { saga: book.saga, number: formatSagaNumber(book.saga_number) }))
+    : null;
+  const byline = [book.author, book.pub_year].filter(Boolean).join(", ");
+  const finished = book.readings.filter((reading) => reading.finished_on).length;
+
+  const details = [
+    detailRow(t("Type"), tv(book.category)),
+    detailRow(t("Genre"), tv(book.genre)),
+    detailRow(t("Language"), tv(book.language)),
+    detailRow(t("Pages"), book.pages ? num(book.pages) : null),
+    detailRow(t("Published"), book.pub_year),
+    detailRow(t("Author's country"), book.country),
+    detailRow(t("Nobel Prize"), book.author_nobel === null ? null : t(book.author_nobel ? "Yes" : "No")),
+    detailRow(t("How it came to me"), originText(book)),
+    detailRow(t("ISBN"), book.isbn),
+  ].filter(Boolean);
+
+  // One card that fits on screen: actions top right, the book on the left,
+  // its readings and notes in a column on the right.
+  const readings = book.readings.length
+    ? h("ol", { class: "reading-items" }, ...book.readings.map(readingItem))
+    : h("p", { class: "muted small", text: t("No readings yet. Use Edit to add when you started and finished it.") });
+  page.replaceChildren(
+    h("div", { class: "sheet-bar" },
+      back,
+      h("div", { class: "sheet-actions" },
+        h("label", { class: "status-change" }, h("span", { class: "visually-hidden", text: t("Status") }), status),
+        h("button", { type: "button", class: "primary", onclick: () => openBookDialog(book) }, icon("edit"), t("Edit")),
+        iconButton("trash", t("Delete this book"), () => deleteFromPage(book), { class: "icon-button danger" }))),
+    h("article", { class: "book-sheet" },
+      h("div", { class: "book-main" },
+        h("div", { class: "book-top" },
+          h("div", { class: "book-cover" }, coverImage(book.cover_url)),
+          h("div", { class: "book-heading" },
+            saga,
+            h("h2", { text: book.title }),
+            byline ? h("p", { class: "book-byline" }, t("by {author}", { author: byline }),
+              book.author_nobel ? h("span", { class: "nobel-badge", "data-tip": t("Nobel Prize winner") }, icon("medal"), t("Nobel Prize")) : null) : null,
+            h("div", { class: "book-badges" },
+              h("span", { class: `status-pill status-${book.status}`, text: statusName(book.status) }),
+              book.rating ? ratingStars(book.rating) : null,
+              finished > 1 ? h("span", { class: "muted small", text: t("Read {n} times", { n: num(finished) }) }) : null,
+              book.needs_review ? h("span", { class: "review-badge", text: t("To review") }) : null),
+            book.quote ? h("blockquote", { class: "book-quote-large", text: `“${book.quote}”` }) : null)),
+        details.length
+          ? h("dl", { class: "details" }, ...details)
+          : h("p", { class: "muted small details-empty", text: t("No details yet. Use Edit to add them.") })),
+      h("aside", { class: "book-side" },
+        h("section", {},
+          h("h3", { class: "side-title", text: book.readings.length > 1 ? t("Readings · {n}", { n: book.readings.length }) : t("Readings") }),
+          readings),
+        book.notes ? h("section", { class: "book-notes" }, h("h3", { class: "side-title", text: t("Notes") }), h("p", { text: book.notes })) : null)));
 }
 
 // --- Book dialog -----------------------------------------------------------
@@ -423,11 +770,12 @@ function setNobel(value) {
 function fillGenreOptions(selected) {
   const groups = state.meta.genre_options;
   const category = form.elements.category.value;
-  const option = (value) => h("option", { value, text: value });
+  const option = (value) => h("option", { value, text: tv(value) });
+  const sorted = (genres) => [...genres].sort((a, b) => tv(a).localeCompare(tv(b)));
   const choices = category
-    ? alphabetical(groups[category]).map(option)
-    : Object.entries(groups).map(([label, genres]) => h("optgroup", { label }, ...alphabetical(genres).map(option)));
-  form.elements.genre.replaceChildren(h("option", { value: "", text: "Not set" }), ...choices);
+    ? sorted(groups[category]).map(option)
+    : Object.entries(groups).map(([label, genres]) => h("optgroup", { label: tv(label) }, ...sorted(genres).map(option)));
+  form.elements.genre.replaceChildren(h("option", { value: "", text: t("Not set") }), ...choices);
   setField("genre", selected);
 }
 
@@ -435,7 +783,7 @@ function setDetailNone(isNone) {
   const input = form.elements.origin_detail;
   $("#no-origin-detail").checked = isNone;
   input.disabled = isNone;
-  input.placeholder = isNone ? "None" : " ";
+  input.placeholder = isNone ? tv("None") : " ";
   if (isNone) input.value = "";
 }
 
@@ -478,7 +826,7 @@ function openBookDialog(book) {
   $("#lookup-results").replaceChildren();
   $("#lookup-status").textContent = "";
   $("#lookup-q").value = "";
-  $("#dialog-title").textContent = book ? "Edit book" : "Add book";
+  $("#dialog-title").textContent = t(book ? "Edit book" : "Add book");
   // The catalog search is always there, also for saved books. It only runs by
   // itself for books still to review, which arrive with little more than a title.
   const needsDetails = Boolean(book && book.needs_review);
@@ -533,17 +881,16 @@ function addReadingRow(reading = {}) {
     markDate(input);
     return input;
   };
-  const place = h("input", { type: "text", value: reading.place || "", placeholder: " ", "data-field": "place" });
-  place.setAttribute("list", "place-options");
+  const place = h("input", { type: "text", value: reading.place || "", placeholder: " ", "data-field": "place", "data-suggest": "places", autocomplete: "off" });
   const format = h("select", { "data-field": "format" },
-    h("option", { value: "", text: "Not set" }),
-    ...alphabetical(state.meta.formats).map((value) => h("option", { value, text: value, selected: value === reading.format })));
+    h("option", { value: "", text: t("Not set") }),
+    ...byLabel(state.meta.formats.map((value) => ({ value, label: tv(value) }))).map(({ value, label }) => h("option", { value, text: label, selected: value === reading.format })));
   const row = h("div", { class: "reading-row" },
-    h("label", {}, "Started", dateInput("started_on")),
-    h("label", {}, "Finished", dateInput("finished_on")),
-    h("label", {}, "Place", place),
-    h("label", {}, "Format", format),
-    h("button", { type: "button", class: "ghost", text: "✕", "aria-label": "Remove this reading", onclick: () => { row.remove(); updateWarnings(); } }));
+    h("label", {}, t("Started"), dateInput("started_on")),
+    h("label", {}, t("Finished"), dateInput("finished_on")),
+    h("label", {}, t("Place"), place),
+    h("label", {}, t("Format"), format),
+    iconButton("close", t("Remove this reading"), () => { row.remove(); updateWarnings(); }));
   $("#readings-list").append(row);
   return row;
 }
@@ -566,24 +913,24 @@ async function searchCatalog() {
   if (!query) return;
   const token = ++lookupToken;
   const status = $("#lookup-status");
-  status.textContent = "Searching…";
+  status.textContent = t("Searching…");
   $("#lookup-results").replaceChildren();
   try {
     const { results, notes } = await api(`/api/lookup/search?q=${encodeURIComponent(query)}`);
     if (token !== lookupToken) return;
-    const prompt = state.editingBook ? "Click the matching book to fill in its details." : "";
+    const prompt = state.editingBook ? t("Click the matching book to fill in its details.") : "";
     // A catalog that failed is mentioned, but the others' results still show.
-    status.textContent = [results.length ? prompt : "Nothing found. You can fill in the details below.", ...notes].filter(Boolean).join(" ");
+    status.textContent = [results.length ? prompt : t("Nothing found. You can fill in the details below."), ...notes.map((note) => t(note))].filter(Boolean).join(" ");
     $("#lookup-results").replaceChildren(...results.map(resultRow));
   } catch (error) {
     if (token !== lookupToken) return;
-    status.textContent = `${error.message}. You can fill in the details below.`;
+    status.textContent = t("{error}. You can fill in the details below.", { error: error.message });
   }
 }
 
 function resultRow(result) {
   // The publisher and year tell one edition from another.
-  const details = [result.author, result.pub_year, result.publisher, result.pages ? `${num(result.pages)} pages` : null, result.source]
+  const details = [result.author, result.pub_year, result.publisher, result.pages ? t("{n} pages", { n: num(result.pages) }) : null, result.source]
     .filter(Boolean).join(" · ");
   return h("li", {},
     h("button", { type: "button", class: "result", onclick: () => pickResult(result) },
@@ -615,7 +962,7 @@ async function pickResult(result) {
 
 async function fillSpainDetails(result) {
   const status = $("#lookup-status");
-  status.textContent = "Getting the edition's details…";
+  status.textContent = t("Getting the edition's details…");
   try {
     const { pages, language } = await api(`/api/lookup/spain?id=${encodeURIComponent(result.spain_id)}`);
     if (picked !== result) return;
@@ -623,7 +970,7 @@ async function fillSpainDetails(result) {
     if (language && !form.elements.language.value) setField("language", language);
     status.textContent = "";
   } catch (error) {
-    if (picked === result) status.textContent = "Couldn't get the number of pages for this edition. You can add it yourself.";
+    if (picked === result) status.textContent = t("Couldn't get the number of pages for this edition. You can add it yourself.");
   }
 }
 
@@ -636,10 +983,10 @@ function updateWarnings() {
   if (title) {
     const editing = state.editingBook ? state.editingBook.id : null;
     const twin = state.books.find((book) => book.id !== editing && nameKey(book.title) === nameKey(title));
-    if (twin) notes.push(`“${twin.title}” is already in your library (${capitalize(twin.status)}). Saving adds it a second time.`);
+    if (twin) notes.push(t("“{title}” is already in your library ({status}). Saving adds it a second time.", { title: twin.title, status: statusName(twin.status) }));
   }
   if (form.elements.status.value === "read" && !readingsFromForm().some((reading) => reading.finished_on)) {
-    notes.push("Marked as Read without a finish date, so it won't appear in charts by month or year.");
+    notes.push(t("Marked as Read without a finish date, so it won't appear in charts by month or year."));
   }
   const box = $("#form-warnings");
   box.replaceChildren(...notes.map((text) => h("div", { text })));
@@ -652,28 +999,28 @@ async function detectSaga(automatic) {
   const title = form.elements.title.value.trim();
   const status = $("#saga-status");
   if (!title) {
-    status.textContent = "Add a title first.";
+    status.textContent = t("Add a title first.");
     return;
   }
   const token = ++sagaToken;
   const button = $("#detect-saga");
   button.disabled = true;
-  status.textContent = "Looking for a saga…";
+  status.textContent = t("Looking for a saga…");
   try {
     const { saga, number } = await api(`/api/lookup/saga?title=${encodeURIComponent(title)}`);
     if (token !== sagaToken) return;
     // When it runs by itself, it never replaces a saga the user already typed.
     if (!saga || (automatic && form.elements.saga.value)) {
-      status.textContent = automatic ? "" : "No saga found for this title. You can type it in.";
+      status.textContent = automatic ? "" : t("No saga found for this title. You can type it in.");
       return;
     }
     setField("saga", saga);
     if (number !== null) setField("saga_number", number);
     status.textContent = number !== null
-      ? `Found: ${saga}, book ${formatSagaNumber(number)}. Check it before saving.`
-      : `Found the saga ${saga}. Its number wasn't found, so add it yourself.`;
+      ? t("Found: {saga}, book {number}. Check it before saving.", { saga, number: formatSagaNumber(number) })
+      : t("Found the saga {saga}. Its number wasn't found, so add it yourself.", { saga });
   } catch (error) {
-    if (token === sagaToken) status.textContent = automatic ? "" : `${error.message}. You can type the saga in.`;
+    if (token === sagaToken) status.textContent = automatic ? "" : t("{error}. You can type the saga in.", { error: error.message });
   } finally {
     if (token === sagaToken) button.disabled = false;
   }
@@ -783,21 +1130,42 @@ function drawSagas() {
 
   const finished = groups.filter((group) => group.stage === 2).length;
   $("#sagas-summary").textContent = groups.length
-    ? `${num(groups.length)} ${groups.length === 1 ? "saga" : "sagas"} · ${num(finished)} finished`
+    ? t(groups.length === 1 ? "1 saga · {finished} finished" : "{n} sagas · {finished} finished", { n: num(groups.length), finished: num(finished) })
     : "";
   $("#saga-list").replaceChildren(...groups.map(sagaCard));
   $("#sagas-empty").hidden = groups.length > 0;
+  const toggle = $("#sagas-toggle-all");
+  toggle.hidden = !groups.length;
+  toggle.textContent = t(groups.length && groups.every((group) => openSagas.has(nameKey(group.name))) ? "Collapse all" : "Expand all");
+}
+
+// Sagas start collapsed. These are the ones opened while the page is open.
+const openSagas = new Set();
+
+function toggleSaga(group) {
+  const key = nameKey(group.name);
+  if (openSagas.has(key)) openSagas.delete(key);
+  else openSagas.add(key);
+  drawSagas();
+}
+
+function toggleAllSagas() {
+  const keys = sagaGroups().map((group) => nameKey(group.name));
+  const expand = !keys.every((key) => openSagas.has(key));
+  openSagas.clear();
+  if (expand) keys.forEach((key) => openSagas.add(key));
+  drawSagas();
 }
 
 function sagaSource(group) {
   const { info } = group;
-  const refresh = h("button", { type: "button", class: "ghost saga-refresh", text: "Refresh", onclick: () => fetchSagaCatalog(group.name, true) });
-  if (!info || info.loading) return h("p", { class: "saga-source", text: "Looking up this saga's other books…" });
-  if (info.error) return h("p", { class: "saga-source" }, `Couldn't reach Wikidata: ${info.error}. `, refresh);
+  const refresh = h("button", { type: "button", class: "ghost saga-refresh", text: t("Refresh"), onclick: () => fetchSagaCatalog(group.name, true) });
+  if (!info || info.loading) return h("p", { class: "saga-source", text: t("Looking up this saga's other books…") });
+  if (info.error) return h("p", { class: "saga-source" }, t("Couldn't reach Wikidata: {error}. ", { error: info.error }), refresh);
   if (!info.found || !info.books.length) {
-    return h("p", { class: "saga-source" }, "Wikidata doesn't list this saga's books yet, so only yours are shown. ", refresh);
+    return h("p", { class: "saga-source" }, t("Wikidata doesn't list this saga's books yet, so only yours are shown. "), refresh);
   }
-  return h("p", { class: "saga-source" }, `Missing books from Wikidata, checked ${info.fetched_at}. `, refresh);
+  return h("p", { class: "saga-source" }, t("Missing books from Wikidata, checked {date}. ", { date: info.fetched_at }), refresh);
 }
 
 async function addSagaBook(group, member) {
@@ -808,7 +1176,7 @@ async function addSagaBook(group, member) {
       author: authors[0] || null, pub_year: member.year,
     });
     await refresh();
-    toast(`Added “${member.title}” as Pending.`);
+    toast(t("Added “{title}” as Pending.", { title: member.title }));
   } catch (error) {
     toast(error.message);
   }
@@ -818,39 +1186,48 @@ function sagaRow(group, row) {
   const number = h("span", { class: "saga-number", text: row.number === null ? "–" : `#${formatSagaNumber(row.number)}` });
   const isNext = row === group.next;
   if (row.book) {
-    const label = capitalize(row.book.status);
+    const label = statusName(row.book.status);
     return h("li", { class: `saga-book status-${row.book.status}` }, number,
-      h("button", { class: "book-title", text: row.book.title, onclick: () => openBookDialog(row.book) }),
-      h("span", { class: "saga-state", text: isNext ? `${label} · next` : label }));
+      h("a", { class: "book-title", text: row.book.title, href: `#book/${row.book.id}` }),
+      h("span", { class: "saga-state", text: isNext ? t("{status} · next", { status: label }) : label }));
   }
   const year = row.member.year ? ` (${row.member.year})` : "";
   return h("li", { class: "saga-book missing" }, number,
-    h("span", { class: "saga-missing-title", text: `${row.title}${year}`, title: "Not in your library" }),
-    h("span", { class: "saga-state" }, isNext ? "Not yet yours · next " : "Not yet yours ",
-      h("button", { type: "button", class: "ghost saga-add", text: "Add", "aria-label": `Add ${row.title} as pending`, onclick: () => addSagaBook(group, row.member) })));
+    h("span", { class: "saga-missing-title", text: `${row.title}${year}`, "data-tip": t("Not in your library") }),
+    h("span", { class: "saga-state" }, t(isNext ? "Not yet yours · next " : "Not yet yours "),
+      h("button", { type: "button", class: "ghost saga-add", text: t("Add"), "aria-label": t("Add {title} as pending", { title: row.title }), onclick: () => addSagaBook(group, row.member) })));
 }
 
 function sagaCard(group) {
   const authors = [...new Set(group.books.map((book) => book.author).filter(Boolean))].join(", ");
   const total = group.rows.length;
-  const nextTitle = group.next ? group.next.title + (group.next.book ? "" : " (not yet yours)") : "";
-  const count = `${num(group.read)} of ${num(total)} read` + (nextTitle ? ` · Next: ${nextTitle}` : "");
-  return h("article", { class: "card saga" },
-    h("div", { class: "saga-head" },
-      h("h3", { text: group.name }),
-      authors ? h("span", { class: "muted", text: authors }) : null),
-    h("div", { class: "saga-progress", role: "img", "aria-label": `${group.read} of ${total} read` },
+  const nextTitle = group.next ? (group.next.book ? group.next.title : t("{title} (not yet yours)", { title: group.next.title })) : "";
+  const readCount = t("{read} of {total} read", { read: num(group.read), total: num(total) });
+  const count = nextTitle ? t("{count} · Next: {next}", { count: readCount, next: nextTitle }) : readCount;
+  const open = openSagas.has(nameKey(group.name));
+  const listId = `saga-books-${nameKey(group.name).replace(/[^a-z0-9]+/g, "-")}`;
+  return h("article", { class: `card saga${open ? " open" : ""}` },
+    h("button", {
+      type: "button", class: "saga-toggle", "aria-expanded": String(open), "aria-controls": listId,
+      onclick: () => toggleSaga(group),
+    },
+      h("span", { class: "saga-head" },
+        h("h3", { text: group.name }),
+        authors ? h("span", { class: "muted", text: authors }) : null),
+      icon("down")),
+    h("div", { class: "saga-progress", role: "img", "aria-label": readCount },
       h("div", { class: "saga-progress-bar", style: `width:${(group.read / total) * 100}%` })),
     h("p", { class: "saga-count", text: count }),
-    h("ol", { class: "saga-books" }, ...group.rows.map((row) => sagaRow(group, row))),
-    sagaSource(group));
+    open ? h("div", { id: listId },
+      h("ol", { class: "saga-books" }, ...group.rows.map((row) => sagaRow(group, row))),
+      sagaSource(group)) : null);
 }
 
 async function lookUpAuthor(name) {
   const status = $("#lookup-status");
   const token = ++lookupToken;
-  status.textContent = `Looking up ${name}…`;
-  let message = `Couldn't find details for ${name}. You can add them yourself.`;
+  status.textContent = t("Looking up {name}…", { name });
+  let message = t("Couldn't find details for {name}. You can add them yourself.", { name });
   try {
     const { country, nobel } = await api(`/api/lookup/author?author=${encodeURIComponent(name)}`);
     if (token !== lookupToken) return;
@@ -879,11 +1256,14 @@ async function saveBook(event) {
   event.preventDefault();
   const error = $("#form-error");
   error.hidden = true;
+  if (!validateForm(form)) return;
   try {
     const book = { ...bookFromForm(), reviewed: true };
-    if (state.editingBook) await api(`/api/books/${state.editingBook.id}`, "PUT", book);
-    else await api("/api/books", "POST", book);
+    const saved = state.editingBook
+      ? await api(`/api/books/${state.editingBook.id}`, "PUT", book)
+      : await api("/api/books", "POST", book);
     $("#book-dialog").close();
+    toast(state.editingBook ? t("Changes saved.") : t("Added “{title}”.", { title: saved.title }));
     await refresh();
   } catch (problem) {
     error.textContent = problem.message;
@@ -893,10 +1273,19 @@ async function saveBook(event) {
 
 async function deleteBook() {
   const book = state.editingBook;
-  if (!book || !confirm(`Delete "${book.title}"? This can't be undone.`)) return;
+  if (!book) return;
+  const confirmed = await askConfirm({
+    title: t("Delete this book?"),
+    message: t("“{title}” and its readings will be removed. This can't be undone.", { title: book.title }),
+    confirmLabel: t("Delete book"),
+    danger: true,
+  });
+  if (!confirmed) return;
   try {
     await api(`/api/books/${book.id}`, "DELETE");
     $("#book-dialog").close();
+    if (currentView() === "book") location.hash = "#library";
+    toast(t("Deleted “{title}”.", { title: book.title }));
     await refresh();
   } catch (error) {
     toast(error.message);
@@ -952,15 +1341,15 @@ function koboSection(title, rows) {
 function renderKoboPreview({ additions, changes, unchanged }) {
   koboRows = [];
   $("#kobo-error").hidden = true;
-  const added = additions.map((item) => koboRow(item, capitalize(item.status), "addition"));
-  const changed = changes.map((item) => koboRow(item, `${capitalize(item.from)} → ${capitalize(item.to)}`, "change"));
+  const added = additions.map((item) => koboRow(item, statusName(item.status), "addition"));
+  const changed = changes.map((item) => koboRow(item, `${statusName(item.from)} → ${statusName(item.to)}`, "change"));
   $("#kobo-sections").replaceChildren(
-    ...koboSection("New books", added),
-    ...koboSection("Status changes", changed));
+    ...koboSection(t("New books"), added),
+    ...koboSection(t("Status changes"), changed));
   const nothing = !additions.length && !changes.length;
   $("#kobo-summary").textContent = nothing
-    ? "Your library already matches your Kobo."
-    : `${num(unchanged)} already up to date. Nothing is saved until you press Apply selected.`;
+    ? t("Your library already matches your Kobo.")
+    : t("{n} already up to date. Nothing is saved until you press Apply selected.", { n: num(unchanged) });
   for (const id of ["#kobo-all", "#kobo-none", "#kobo-apply"]) $(id).hidden = nothing;
 }
 
@@ -982,7 +1371,7 @@ async function applyKobo() {
     if (added) state.libStatus = "review";
     location.hash = "#library";
     await refresh();
-    toast(`Added ${num(added)} and updated ${num(updated)}.`);
+    toast(t("Added {added} and updated {updated}.", { added: num(added), updated: num(updated) }));
   } catch (problem) {
     error.textContent = problem.message;
     error.hidden = false;
@@ -1005,12 +1394,13 @@ function fillSelect(id, key, options, allLabel) {
 
 function fillFilterOptions() {
   const asOptions = (values) => values.map((value) => ({ value, label: value }));
-  const statuses = byLabel(state.meta.statuses.map((value) => ({ value, label: capitalize(value) })));
-  fillSelect("#f-year", "year", asOptions(yearChoices()), "Any year");
-  fillSelect("#f-status", "status", statuses, "All statuses");
-  fillSelect("#f-category", "category", asOptions(alphabetical(state.meta.categories)), "All types");
-  fillSelect("#f-genre", "genre", asOptions(alphabetical(state.meta.genres)), "All genres");
-  fillSelect("#f-country", "country", asOptions(alphabetical(state.meta.countries)), "All countries");
+  const translated = (values) => byLabel(values.map((value) => ({ value, label: tv(value) })));
+  const statuses = byLabel(state.meta.statuses.map((value) => ({ value, label: statusName(value) })));
+  fillSelect("#f-year", "year", asOptions(yearChoices()), t("Any year"));
+  fillSelect("#f-status", "status", statuses, t("All statuses"));
+  fillSelect("#f-category", "category", translated(state.meta.categories), t("All types"));
+  fillSelect("#f-genre", "genre", translated(state.meta.genres), t("All genres"));
+  fillSelect("#f-country", "country", asOptions(alphabetical(state.meta.countries)), t("All countries"));
 }
 
 function filterQuery() {
@@ -1050,21 +1440,28 @@ async function loadDashboard() {
 
 function drawDashboard() {
   const { summary } = state;
-  $("#kpis").replaceChildren(
-    kpi("Books", formatValue(summary.books, "books")),
-    kpi("Times read", formatValue(summary.reads, "reads")),
-    kpi("Pages", formatValue(summary.pages, "pages")),
-    kpi("Average length", summary.avg_pages === null ? "–" : `${num(summary.avg_pages)} pages`),
-    kpi("Average rating", summary.avg_rating === null ? "–" : `${summary.avg_rating.toFixed(1)} ★`));
+  // Readings only differ from books across years, so they show with Any year.
+  $("#kpis").replaceChildren(...[
+    kpi(t("Books"), formatValue(summary.books, "books")),
+    state.filters.year ? null : kpi(t("Readings"), formatValue(summary.reads, "reads")),
+    kpi(t("Pages"), formatValue(summary.pages, "pages")),
+    kpi(t("Average length"), summary.avg_pages === null ? "–" : t("{n} pages", { n: num(summary.avg_pages) })),
+    kpi(t("Average rating"), summary.avg_rating === null ? "–" : `${formatValue(summary.avg_rating, "avg_rating")} ★`),
+    kpi(t("Time to read a book"), summary.avg_days === null ? "–" : t(summary.avg_days === 1 ? "1 day" : "{n} days", { n: num(summary.avg_days) })),
+    kpi(t("Nobel authors"), num(summary.nobel_authors)),
+  ].filter(Boolean));
 
   const grid = $("#widgets");
   if (!state.widgets.length) {
-    grid.replaceChildren(h("div", { class: "empty card full", text: "No charts yet. Use “Add chart” to build your dashboard." }));
+    grid.replaceChildren(h("div", { class: "empty card full", text: t("No charts yet. Use “Add chart” to build your dashboard.") }));
     return;
   }
-  grid.replaceChildren(...state.widgets.map(widgetCard));
+  // The daily tracker needs one year. With Any year it steps aside, and the
+  // other charts close up around the space.
+  const shown = state.widgets.filter((widget) => !(widget.kind === "calendar" && state.stats.get(widget.id).noYear));
+  grid.replaceChildren(...shown.map(widgetCard));
   // Column charts need the card's real width, known only once it is in the page.
-  state.widgets.forEach((widget) => drawWidgetBody(widget));
+  shown.forEach((widget) => drawWidgetBody(widget));
 }
 
 function kpi(label, value) {
@@ -1075,34 +1472,31 @@ function kpi(label, value) {
 
 const labelOf = (list, id) => list.find((item) => item.id === id).label;
 
-const CHART_KINDS = [
-  { id: "chart", label: "Breakdown" },
-  { id: "years", label: "Compare two years" },
-  { id: "values", label: "Compare two values" },
-  { id: "calendar", label: "Reading calendar" },
-];
-const COMPARABLE_KINDS = ["category", "map"];
 const isComparison = (widget) => widget.kind === "years" || widget.kind === "values";
+// Drawings of each book count books, so their title says Books whatever the measure.
+const BOOK_KINDS = ["stack", "shelf", "dots", "heat", "people", "calendar"];
+const GROUP_KINDS = ["stack", "shelf", "dots", "heat"];
 
 function yearChoices() {
   const current = String(new Date().getFullYear());
   return [...new Set([current, ...state.meta.years])].sort().reverse();
 }
 
-// Each reading calendar shows one year, the current one unless another is picked on the card.
-const calendarYears = new Map();
-const calendarYear = (widget) => calendarYears.get(widget.id) || String(new Date().getFullYear());
-
 function widgetRequest(widget, filters) {
+  // The daily tracker shows one year: the one chosen in "Finished in".
   if (widget.kind === "calendar") {
+    if (!state.filters.year) return Promise.resolve({ kind: "calendar", noYear: true });
     const params = new URLSearchParams(filters);
-    params.delete("year");
     params.delete("status");
-    params.set("year", calendarYear(widget));
     return api(`/api/calendar?${params}`);
   }
+  if (widget.kind === "people") return api(`/api/people?${filters}`);
   const params = new URLSearchParams(filters);
-  params.set("dimension", widget.dimension);
+  if (GROUP_KINDS.includes(widget.kind)) {
+    params.set("dimension", widget.dimension);
+    return api(`/api/groups?${params}`);
+  }
+  params.set("dimension", mapDimension(widget));
   params.set("metric", widget.metric);
   if (isComparison(widget)) {
     const [a, b] = widget.kind === "years" ? widget.options.years : widget.options.values;
@@ -1114,205 +1508,123 @@ function widgetRequest(widget, filters) {
 }
 
 function widgetTitle(widget, data) {
-  if (widget.kind === "calendar") return "Reading calendar";
+  if (widget.kind === "calendar") {
+    return state.filters.year ? t("Daily reading tracker, {year}", { year: state.filters.year }) : t("Daily reading tracker");
+  }
+  if (widget.kind === "people") return t("Who gave or recommended books");
   if (widget.kind === "values") {
     const [a, b] = data ? data.series : widget.options.values;
-    return `${a} vs ${b}`;
+    return t("{a} vs {b}", { a: tv(a), b: tv(b) });
   }
-  const metric = labelOf(state.meta.metrics, widget.metric);
-  const dimension = labelOf(state.meta.dimensions, widget.dimension);
-  const title = `${metric} by ${dimension.charAt(0).toLowerCase()}${dimension.slice(1)}`;
-  return widget.kind === "years" ? `${title}, ${widget.options.years.join(" vs ")}` : title;
+  const metric = BOOK_KINDS.includes(widget.kind) ? t("Books") : tv(labelOf(state.meta.metrics, widget.metric));
+  const dimension = tv(labelOf(state.meta.dimensions, widget.dimension));
+  const title = t("{metric} by {dimension}", { metric, dimension: dimension.charAt(0).toLowerCase() + dimension.slice(1) });
+  return widget.kind === "years" ? `${title}, ${widget.options.years.join(` ${t("vs")} `)}` : title;
+}
+
+// Where each chart sits in the fixed layout: the tracker in a tall column on
+// the left, the rest around it.
+function layoutClass(widget) {
+  if (widget.kind === "calendar") return "area-tracker";
+  if (widget.kind === "donut") return "area-half";
+  if (widget.kind === "people") return "area-third";
+  if (widget.kind === "heat") return "area-full";
+  if (widget.kind === "dots") return "area-two-thirds";
+  if (widget.kind === "stack") return "area-wide";
+  return "area-full";
 }
 
 function widgetCard(widget) {
   const data = state.stats.get(widget.id);
-  const index = state.widgets.indexOf(widget);
-  const isFull = data.kind === "map" || data.kind === "calendar"
-    || (data.kind === "ordered" && data.rows.length > FULL_WIDTH_FROM)
-    || (data.kind === "years" && data.rows.length > TOP_BARS);
   const showingTable = state.tableOpen.has(widget.id);
   const title = widgetTitle(widget, data);
-
-  const toggle = (set) => {
-    if (set.has(widget.id)) set.delete(widget.id);
-    else set.add(widget.id);
+  const toggleTable = () => {
+    if (showingTable) state.tableOpen.delete(widget.id);
+    else state.tableOpen.add(widget.id);
     drawDashboard();
   };
-
-  return h("article", { class: `card${isFull ? " full" : ""}`, id: `widget-${widget.id}` },
+  // The charts are fixed. The only control is seeing the numbers as a table.
+  return h("article", { class: `card chart-card ${layoutClass(widget)}`, id: `widget-${widget.id}` },
     h("div", { class: "card-head" },
       h("h3", { text: title }),
-      h("button", { class: "ghost", text: showingTable ? "Chart" : "Table", onclick: () => toggle(state.tableOpen) }),
-      h("button", { class: "ghost", text: "Edit", onclick: () => toggle(state.editOpen) }),
-      h("button", { class: "ghost", text: "←", disabled: index === 0, "aria-label": `Move ${title} earlier`, onclick: () => moveWidget(index, -1) }),
-      h("button", { class: "ghost", text: "→", disabled: index === state.widgets.length - 1, "aria-label": `Move ${title} later`, onclick: () => moveWidget(index, 1) }),
-      h("button", { class: "ghost", text: "✕", "aria-label": `Remove ${title}`, onclick: () => removeWidget(widget) })),
-    state.editOpen.has(widget.id) ? widgetEditor(widget) : null,
+      h("div", { class: "card-actions" },
+        iconButton(showingTable ? "chart" : "table", t(showingTable ? "Show as chart" : "Show as table"), toggleTable))),
     h("div", { class: "card-body" }),
     cardNote(data));
 }
 
 function cardNote(data) {
-  if (data.kind === "calendar") return null;
+  if (["calendar", "people"].includes(data.kind)) return null;
+  if (data.kind === "groups") {
+    if (!data.excluded) return null;
+    return h("p", { class: "card-note", text: t(data.excluded === 1 ? "1 book isn't shown because of missing data." : "{n} books aren't shown because of missing data.", { n: num(data.excluded) }) });
+  }
   if (data.kind === "values") {
-    return h("p", { class: "card-note", text: "Each measure has its own scale, so compare the two bars within a row." });
+    return h("p", { class: "card-note", text: t("Each measure has its own scale, so compare the two bars within a row.") });
   }
   if (data.kind === "years") {
-    const shown = !data.ordered && data.rows.length > TOP_BARS ? `Top ${TOP_BARS} of ${data.rows.length}. The table shows all.` : "";
+    const shown = !data.ordered && data.rows.length > TOP_BARS ? t("Top {n} of {total}. The table shows all.", { n: TOP_BARS, total: data.rows.length }) : "";
     return shown ? h("p", { class: "card-note", text: shown }) : null;
   }
   const notes = [];
   if (data.kind === "category" && data.rows.length > TOP_BARS) {
-    notes.push(`Top ${TOP_BARS} of ${data.rows.length}. The table shows all.`);
+    notes.push(t("Top {n} of {total}. The table shows all.", { n: TOP_BARS, total: data.rows.length }));
   }
   if (data.excluded > 0) {
-    const verb = data.excluded === 1 ? "book isn't" : "books aren't";
-    notes.push(`${num(data.excluded)} ${verb} shown because of missing data.`);
+    notes.push(t(data.excluded === 1 ? "1 book isn't shown because of missing data." : "{n} books aren't shown because of missing data.", { n: num(data.excluded) }));
   }
   return notes.length ? h("p", { class: "card-note", text: notes.join(" ") }) : null;
-}
-
-function choiceSelect(label, value, options, onchange) {
-  return h("label", {}, label,
-    h("select", { onchange: (event) => onchange(event.target.value) },
-      ...options.map((option) => h("option", { value: option.id, text: option.label, selected: option.id === value }))));
-}
-
-function widgetEditor(widget) {
-  const save = (changes) => saveWidget(widget, changes);
-  const parts = [choiceSelect("Chart", widget.kind, byLabel(CHART_KINDS), (kind) => changeKind(widget, kind))];
-  // The calendar draws readings by their dates, so it has nothing else to choose.
-  if (widget.kind === "calendar") return h("div", { class: "card-edit" }, ...parts);
-  if (widget.kind !== "values") {
-    parts.push(choiceSelect("Measure", widget.metric, byLabel(state.meta.metrics), (metric) => save({ metric })));
-  }
-  const dimensions = widget.kind === "values"
-    ? state.meta.dimensions.filter((dimension) => COMPARABLE_KINDS.includes(dimension.kind))
-    : state.meta.dimensions;
-  parts.push(choiceSelect("Group by", widget.dimension, byLabel(dimensions), (dimension) => (
-    widget.kind === "values" ? changeValuesDimension(widget, dimension) : save({ dimension }))));
-
-  if (widget.kind === "years") {
-    const years = yearChoices().map((year) => ({ id: year, label: year }));
-    const [a, b] = widget.options.years;
-    parts.push(choiceSelect("First year", a, years, (year) => save({ options: { years: [year, b] } })));
-    parts.push(choiceSelect("Second year", b, years, (year) => save({ options: { years: [a, year] } })));
-  }
-  if (widget.kind === "values") {
-    const [a, b] = widget.options.values;
-    const placeholder = [a, b].map((value) => ({ id: value, label: value }));
-    const first = choiceSelect("First", a, placeholder, (value) => save({ options: { values: [value, b] } }));
-    const second = choiceSelect("Second", b, placeholder, (value) => save({ options: { values: [a, value] } }));
-    parts.push(first, second);
-    valueChoices(widget.dimension).then((choices) => {
-      for (const [label, current] of [[first, a], [second, b]]) {
-        const select = label.querySelector("select");
-        select.replaceChildren(...choices.map((option) => h("option", { value: option.id, text: option.label, selected: option.id === current })));
-      }
-    }).catch(() => {});
-  }
-  return h("div", { class: "card-edit" }, ...parts);
-}
-
-// The values a breakdown has across the whole library, so any of them can be picked.
-async function valueChoices(dimension) {
-  const params = new URLSearchParams({ dimension, metric: "books" });
-  const { rows } = await api(`/api/stats?${params}`);
-  return byLabel(rows.map((row) => ({ id: String(row.key), label: String(row.label) })));
-}
-
-async function changeKind(widget, kind) {
-  if (kind === "years") {
-    const current = new Date().getFullYear();
-    saveWidget(widget, { kind, options: { years: [String(current - 1), String(current)] } });
-  } else if (kind === "values") {
-    const comparable = COMPARABLE_KINDS.includes(state.meta.dimensions.find((d) => d.id === widget.dimension).kind);
-    changeValuesDimension(widget, comparable ? widget.dimension : "category", kind);
-  } else {
-    saveWidget(widget, { kind, options: {} });
-  }
-}
-
-async function changeValuesDimension(widget, dimension, kind = "values") {
-  try {
-    const choices = await valueChoices(dimension);
-    if (choices.length < 2) {
-      toast("That breakdown needs at least two values with books before they can be compared.");
-      drawDashboard();
-      return;
-    }
-    saveWidget(widget, { kind, dimension, options: { values: [choices[0].id, choices[1].id] } });
-  } catch (error) {
-    toast(error.message);
-  }
 }
 
 function drawWidgetBody(widget) {
   const data = state.stats.get(widget.id);
   const body = document.querySelector(`#widget-${widget.id} .card-body`);
+  const table = state.tableOpen.has(widget.id);
   if (widget.kind === "calendar") {
-    body.replaceChildren(calendarView(data, widget, body.clientWidth || 900));
+    body.replaceChildren(trackerView(data, widget));
+  } else if (widget.kind === "people") {
+    body.replaceChildren(table ? peopleTable(data) : peopleChart(data));
+  } else if (GROUP_KINDS.includes(widget.kind)) {
+    if (table) body.replaceChildren(groupsTable(data));
+    else if (widget.kind === "stack") body.replaceChildren(stackChart(data));
+    else if (widget.kind === "shelf") body.replaceChildren(shelfChart(data));
+    else if (widget.kind === "heat") body.replaceChildren(heatChart(data, body.clientWidth || 1100));
+    else body.replaceChildren(decadeChart(data, body.clientWidth || 700));
+  } else if ((widget.kind === "donut" || widget.kind === "split") && !table) {
+    body.replaceChildren(widget.kind === "donut" ? donutChart(data) : splitChart(data));
   } else if (isComparison(widget)) {
     body.replaceChildren(state.tableOpen.has(widget.id) ? compareTable(data) : compareChart(data));
   } else if (!data.rows.length) {
-    body.replaceChildren(h("div", { class: "chart-empty", text: "No data for this selection." }));
+    body.replaceChildren(h("div", { class: "chart-empty", text: t("No data for this selection.") }));
   } else if (state.tableOpen.has(widget.id)) {
     body.replaceChildren(dataTable(data, widget));
   } else if (data.kind === "category") {
     body.replaceChildren(rankedBars(data));
   } else if (data.kind === "map") {
-    body.replaceChildren(h("div", { class: "chart-empty", text: "Loading the map…" }));
+    body.replaceChildren(h("div", { class: "chart-empty", text: t("Loading the map…") }));
     loadWorld()
       .then((world) => body.replaceChildren(mapChart(data, widget, world)))
-      .catch(() => body.replaceChildren(h("div", { class: "chart-empty", text: "The map couldn't load. The Table button shows the values." })));
+      .catch(() => body.replaceChildren(h("div", { class: "chart-empty", text: t("The map couldn't load. The Table button shows the values.") })));
   } else {
     body.replaceChildren(columnChart(data, body.clientWidth || 520));
   }
 }
 
-async function saveAndReload(action) {
-  try {
-    await action();
-    await loadDashboard();
-  } catch (error) {
-    toast(error.message);
-  }
-}
+// The map's Country and Continent switch is a view, kept while the page is open.
+const mapLevels = new Map();
+const mapDimension = (widget) => mapLevels.get(widget.id) || widget.dimension;
 
-function saveWidget(widget, changes) {
-  saveAndReload(() => api(`/api/widgets/${widget.id}`, "PUT", {
-    kind: widget.kind, dimension: widget.dimension, metric: widget.metric, options: widget.options, ...changes,
-  }));
-}
-
-function updateWidget(widget, field, value) {
-  saveWidget(widget, { [field]: value });
-}
-
-function removeWidget(widget) {
-  saveAndReload(() => api(`/api/widgets/${widget.id}`, "DELETE"));
-}
-
-function moveWidget(index, offset) {
-  const ids = state.widgets.map((widget) => widget.id);
-  [ids[index], ids[index + offset]] = [ids[index + offset], ids[index]];
-  saveAndReload(() => api("/api/widgets/order", "PUT", { ids }));
-}
-
-function addWidget() {
-  saveAndReload(async () => {
-    const created = await api("/api/widgets", "POST", { dimension: "genre", metric: "pages" });
-    state.editOpen.add(created.id);
-  });
+function setMapLevel(widget, level) {
+  mapLevels.set(widget.id, level);
+  loadDashboard();
 }
 
 // --- Charts ----------------------------------------------------------------
 
 function showTip(x, y, row, metric) {
-  const value = row.value === null ? "No data" : `${formatValue(row.value, metric)} ${metricUnit(row.value, metric)}`;
-  const share = row.share === undefined ? null : h("span", { class: "tip-share", text: `${shareText(row.share)} of the total` });
-  showTipContent(x, y, [h("strong", { text: value }), row.label, share].filter(Boolean));
+  const value = row.value === null ? t("No data") : `${formatValue(row.value, metric)} ${metricUnit(row.value, metric)}`;
+  const share = row.share === undefined ? null : h("span", { class: "tip-share", text: t("{share} of the total", { share: shareText(row.share) }) });
+  showTipContent(x, y, [h("strong", { text: value }), tv(row.label), share].filter(Boolean));
 }
 
 function showTipContent(x, y, children) {
@@ -1327,7 +1639,7 @@ function showTipContent(x, y, children) {
 }
 
 function shareText(share) {
-  return share > 0 && share < 1 ? "Under 1%" : `${Math.round(share)}%`;
+  return share > 0 && share < 1 ? t("Under 1%") : `${Math.round(share)}${LANG === "es" ? " %" : "%"}`;
 }
 
 function hideTip() {
@@ -1351,9 +1663,9 @@ function rankedBars(data) {
     const share = row.value / peak;
     const item = h("div", {
       class: "hbar", tabIndex: 0,
-      "aria-label": `${row.label}: ${formatValue(row.value, data.metric)} ${metricUnit(row.value, data.metric)}`,
+      "aria-label": `${tv(row.label)}: ${formatValue(row.value, data.metric)} ${metricUnit(row.value, data.metric)}`,
     },
-      h("div", { class: "hbar-label", text: row.label, title: row.label }),
+      h("div", { class: "hbar-label", text: tv(row.label), "data-tip": tv(row.label) }),
       h("div", { class: "hbar-track" },
         // Leave room beside the longest bar for its value.
         h("div", { class: "hbar-bar", style: `width:calc((100% - 56px) * ${share})` }),
@@ -1405,7 +1717,7 @@ function columnChart(data, width) {
   const barWidth = Math.max(2, Math.min(24, slot - 2));
   const chart = s("svg", {
     class: "column-chart", width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
-    "aria-label": "Column chart. Use the Table button for the values.",
+    "aria-label": t("Column chart. Use the Table button for the values."),
   });
 
   for (const tick of ticks) {
@@ -1416,7 +1728,7 @@ function columnChart(data, width) {
     chart.append(label);
   }
 
-  const longest = Math.max(...rows.map((row) => row.label.length));
+  const longest = Math.max(...rows.map((row) => tv(row.label).length));
   const labelEvery = Math.max(1, Math.ceil((longest * 7 + 14) / slot));
   const peakIndex = values.indexOf(peak);
   const focusable = rows.length <= KEYBOARD_MARK_LIMIT;
@@ -1440,7 +1752,7 @@ function columnChart(data, width) {
     const hit = s("rect", { class: "hit", x: margin.left + slot * index, y: margin.top, width: slot, height: plotHeight + 4 });
     if (focusable) {
       hit.setAttribute("tabindex", "0");
-      hit.setAttribute("aria-label", `${row.label}: ${formatValue(row.value, data.metric)}`);
+      hit.setAttribute("aria-label", `${tv(row.label)}: ${formatValue(row.value, data.metric)}`);
     }
     attachTip(hit, row, data.metric);
     group.append(hit);
@@ -1448,7 +1760,7 @@ function columnChart(data, width) {
 
     if (index % labelEvery === 0) {
       const label = s("text", { x: center, y: height - 6, "text-anchor": "middle" });
-      label.textContent = row.label;
+      label.textContent = tv(row.label);
       chart.append(label);
     }
   });
@@ -1512,9 +1824,9 @@ function mapZoom(svg, widget, world) {
   const full = { x: 0, y: 0, w: world.width, h: world.height };
   let view = state.mapViews.get(widget.id) || full;
   const button = (text, label, onclick) => h("button", { type: "button", class: "ghost", text, "aria-label": label, onclick });
-  const zoomOut = button("−", "Zoom out", () => zoomBy(1 / MAP_ZOOM_STEP));
-  const zoomIn = button("+", "Zoom in", () => zoomBy(MAP_ZOOM_STEP));
-  const reset = button("Reset", "Show the whole world", () => show(full));
+  const zoomOut = button("−", t("Zoom out"), () => zoomBy(1 / MAP_ZOOM_STEP));
+  const zoomIn = button("+", t("Zoom in"), () => zoomBy(MAP_ZOOM_STEP));
+  const reset = button(t("Reset"), t("Show the whole world"), () => show(full));
 
   function show(next) {
     const w = Math.min(full.w, Math.max(full.w / MAP_MAX_ZOOM, next.w));
@@ -1558,21 +1870,21 @@ function mapZoom(svg, widget, world) {
   svg.addEventListener("pointercancel", stop);
 
   show(view);
-  return h("div", { class: "map-zoom", role: "group", "aria-label": "Zoom" }, zoomOut, zoomIn, reset);
+  return h("div", { class: "map-zoom", role: "group", "aria-label": t("Zoom") }, zoomOut, zoomIn, reset);
 }
 
 function areaLabel(row, metric) {
-  const share = row.share === undefined ? "" : `, ${shareText(row.share)} of the total`;
-  return `${row.label}: ${formatValue(row.value, metric)} ${metricUnit(row.value, metric)}${share}`;
+  const share = row.share === undefined ? "" : `, ${t("{share} of the total", { share: shareText(row.share) })}`;
+  return `${tv(row.label)}: ${formatValue(row.value, metric)} ${metricUnit(row.value, metric)}${share}`;
 }
 
 function mapLevelSwitch(widget, level) {
   const option = (value, label) => h("button", {
     type: "button", class: "ghost", text: label, "aria-pressed": String(level === value),
-    onclick: () => { if (level !== value) updateWidget(widget, "dimension", value); },
+    onclick: () => { if (level !== value) setMapLevel(widget, value); },
   });
-  return h("div", { class: "map-controls", role: "group", "aria-label": "Show by" },
-    option("country", "Country"), option("continent", "Continent"));
+  return h("div", { class: "map-controls", role: "group", "aria-label": t("Show by") },
+    option("country", t("Country")), option("continent", t("Continent")));
 }
 
 function mapLegend(low, high, metric) {
@@ -1582,11 +1894,11 @@ function mapLegend(low, high, metric) {
   return h("div", { class: "map-legend" },
     low === high ? null : h("span", { text: formatValue(low, metric) }), ...swatches,
     h("span", { text: `${formatValue(high, metric)} ${metricUnit(high, metric)}` }),
-    h("span", { class: "map-swatch no-data map-legend-gap" }), h("span", { text: "No data" }));
+    h("span", { class: "map-swatch no-data map-legend-gap" }), h("span", { text: t("No data") }));
 }
 
 function mapChart(data, widget, world) {
-  const level = widget.dimension === "continent" ? "continent" : "country";
+  const level = mapDimension(widget) === "continent" ? "continent" : "country";
   const { byArea, offMap } = mapRows(data, level, world);
   const values = [...byArea.values()].map((row) => row.value).filter((value) => value !== null);
   const high = Math.max(...values);
@@ -1597,7 +1909,7 @@ function mapChart(data, widget, world) {
 
   const svg = s("svg", {
     class: "map", viewBox: `0 0 ${world.width} ${world.height}`, role: "img",
-    "aria-label": `World map of ${widgetTitle(widget).toLowerCase()}. Use the Table button for the values.`,
+    "aria-label": t("World map of {title}. Use the Table button for the values.", { title: widgetTitle(widget).toLowerCase() }),
   });
   const zoom = mapZoom(svg, widget, world);
   const area = (feature) => {
@@ -1637,187 +1949,506 @@ function mapChart(data, widget, world) {
     h("div", { class: "map-toolbar" }, mapLevelSwitch(widget, level), zoom),
     svg,
     values.length ? mapLegend(Math.min(...values), high, data.metric) : null,
-    offMap.length ? h("p", { class: "card-note", text: `Not on the map: ${missing}.` }) : null);
+    offMap.length ? h("p", { class: "card-note", text: t("Not on the map: {list}.", { list: missing }) }) : null);
 }
 
-// --- Reading calendar ----------------------------------------------------------
-//
-// One column per month and one row per day: each reading is a bar from its
-// start day to its finish day, continuing at the top of the next month.
+// --- Reading dates ----------------------------------------------------------------
 
-const CALENDAR_ROW = 13;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAY_MS = 86400000;
 
 const daysInMonth = (year, month) => new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
 const parseDay = (text) => new Date(`${text}T00:00:00Z`);
-const shortDate = (text) => parseDay(text).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-
-// Splits each reading into one piece per month it touches, within the year.
-function calendarSegments(readings, year) {
-  const first = parseDay(`${year}-01-01`);
-  const last = parseDay(`${year}-12-31`);
-  const months = Array.from({ length: 12 }, () => []);
-  readings.forEach((reading, index) => {
-    const start = new Date(Math.max(parseDay(reading.start), first));
-    const end = new Date(Math.min(parseDay(reading.end), last));
-    if (end < start) return;
-    for (let month = start.getUTCMonth(); month <= end.getUTCMonth(); month++) {
-      const from = month === start.getUTCMonth() ? start.getUTCDate() : 1;
-      const to = month === end.getUTCMonth() ? end.getUTCDate() : daysInMonth(year, month);
-      months[month].push({ index, from, to, continues: from === 1 && month > start.getUTCMonth() });
-    }
-  });
-  return months;
-}
-
-// Overlapping readings sit side by side. A reading coming from the previous month
-// keeps its place when it can, so it reads as one bar across the columns.
-function placeLanes(months) {
-  let previous = new Map();
-  return months.map((segments) => {
-    const ends = [];
-    const lanes = new Map();
-    const order = [...segments].sort((a, b) => (b.continues - a.continues) || (a.from - b.from) || (b.to - a.to));
-    for (const segment of order) {
-      const wanted = segment.continues ? previous.get(segment.index) : undefined;
-      let lane = wanted !== undefined && !(ends[wanted] >= segment.from) ? wanted : ends.findIndex((end) => end === undefined || end < segment.from);
-      if (lane === -1) lane = ends.length;
-      ends[lane] = segment.to;
-      segment.lane = lane;
-      lanes.set(segment.index, lane);
-    }
-    previous = lanes;
-    return { segments, lanes: Math.max(1, ends.length) };
-  });
-}
-
-function calendarYearSelect(widget) {
-  const current = calendarYear(widget);
-  const years = [...new Set([current, ...yearChoices()])].sort().reverse();
-  return h("label", { class: "cal-year" }, "Year",
-    h("select", {
-      onchange: (event) => { calendarYears.set(widget.id, event.target.value); loadDashboard(); },
-    }, ...years.map((year) => h("option", { value: year, text: year, selected: year === current }))));
-}
-
-function calendarTip(x, y, reading) {
-  const days = Math.round((parseDay(reading.end) - parseDay(reading.start)) / DAY_MS) + 1;
-  const dates = reading.ongoing
-    ? `Since ${shortDate(reading.start)}, still reading`
-    : `${shortDate(reading.start)} – ${shortDate(reading.end)}`;
-  showTipContent(x, y, [h("strong", { text: reading.title }), dates,
-    h("span", { class: "tip-share", text: `${num(days)} ${days === 1 ? "day" : "days"}` })]);
-}
-
-function calendarChart(data, width) {
-  const year = Number(data.year);
-  const margin = { top: 6, right: 6, bottom: 22, left: 28 };
-  const height = margin.top + 31 * CALENDAR_ROW + margin.bottom;
-  const column = (width - margin.left - margin.right) / 12;
-  const svg = s("svg", {
-    class: "calendar", width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
-    "aria-label": `Reading calendar for ${data.year}. Use the Table button for the dates.`,
-  });
-
-  for (const day of [1, 5, 10, 15, 20, 25, 31]) {
-    const label = s("text", { x: margin.left - 6, y: margin.top + (day - 0.5) * CALENDAR_ROW + 4, "text-anchor": "end" });
-    label.textContent = day;
-    svg.append(label);
-  }
-  MONTHS.forEach((name, month) => {
-    const x = margin.left + month * column;
-    svg.append(s("rect", { class: "cal-month", x: x + 1, y: margin.top, width: column - 2, height: daysInMonth(year, month) * CALENDAR_ROW, rx: 3 }));
-    const label = s("text", { x: x + column / 2, y: height - 6, "text-anchor": "middle" });
-    label.textContent = name;
-    svg.append(label);
-  });
-
-  const focusable = data.readings.length <= KEYBOARD_MARK_LIMIT;
-  const bars = new Map();
-  placeLanes(calendarSegments(data.readings, year)).forEach(({ segments, lanes }, month) => {
-    const lane = (column - 6) / lanes;
-    for (const segment of segments) {
-      const reading = data.readings[segment.index];
-      const bar = s("rect", {
-        class: `cal-bar${reading.ongoing ? " ongoing" : ""}`,
-        x: margin.left + month * column + 3 + segment.lane * lane,
-        y: margin.top + (segment.from - 1) * CALENDAR_ROW + 1,
-        width: Math.max(2, lane - 2),
-        height: Math.max(3, (segment.to - segment.from + 1) * CALENDAR_ROW - 2),
-        rx: 2,
-      });
-      if (!bars.has(segment.index)) bars.set(segment.index, []);
-      bars.get(segment.index).push(bar);
-      svg.append(bar);
-    }
-  });
-
-  // Hovering any piece of a reading lights up all of it, across months.
-  bars.forEach((pieces, index) => {
-    const reading = data.readings[index];
-    const light = (on) => pieces.forEach((piece) => piece.classList.toggle("active", on));
-    pieces.forEach((piece, position) => {
-      piece.addEventListener("pointermove", (event) => { light(true); calendarTip(event.clientX, event.clientY, reading); });
-      piece.addEventListener("pointerleave", () => { light(false); hideTip(); });
-      if (focusable && position === 0) {
-        piece.setAttribute("tabindex", "0");
-        piece.setAttribute("aria-label", `${reading.title}: ${shortDate(reading.start)} to ${reading.ongoing ? "today" : shortDate(reading.end)}`);
-        piece.addEventListener("focus", () => {
-          const box = piece.getBoundingClientRect();
-          light(true);
-          calendarTip(box.left + box.width / 2, box.top, reading);
-        });
-        piece.addEventListener("blur", () => { light(false); hideTip(); });
-      }
-    });
-  });
-  return svg;
-}
+const shortDate = (text) => parseDay(text).toLocaleDateString(locale(), { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const monthName = (month) => new Date(Date.UTC(2026, month, 1)).toLocaleDateString(locale(), { month: "long", timeZone: "UTC" });
 
 function calendarTable(data) {
   return h("div", { class: "table-wrap" },
     h("table", { class: "data-table" },
-      h("thead", {}, h("tr", {}, ...["Book", "Started", "Finished", "Days"].map((text, index) => h("th", { class: index === 3 ? "num" : "", text })))),
+      h("thead", {}, h("tr", {}, ...["Book", "Started", "Finished", "Days"].map((text, index) => h("th", { class: index === 3 ? "num" : "", text: t(text) })))),
       h("tbody", {}, ...data.readings.map((reading) => {
         const days = Math.round((parseDay(reading.end) - parseDay(reading.start)) / DAY_MS) + 1;
         return h("tr", {},
           h("td", { text: reading.title }),
           h("td", { text: shortDate(reading.start) }),
-          h("td", { text: reading.ongoing ? "Still reading" : shortDate(reading.end) }),
+          h("td", { text: reading.ongoing ? t("Still reading") : shortDate(reading.end) }),
           h("td", { class: "num", text: num(days) }));
       }))));
 }
 
-function calendarView(data, widget, width) {
+
+// --- Charts that draw each book ---------------------------------------------------
+//
+// Piles, shelves, dots and the daily tracker draw one mark per book or day,
+// colored by the format it was read in. Each has a legend and a hover label.
+
+const FORMAT_CLASSES = { Paper: "fmt-paper", Ebook: "fmt-ebook", Audiobook: "fmt-audio" };
+const formatClass = (format) => FORMAT_CLASSES[format] || "fmt-none";
+
+function formatLegend(formats) {
+  const present = new Set(formats);
+  const keys = [...Object.keys(FORMAT_CLASSES).filter((format) => present.has(format))];
+  if ([...present].some((format) => !FORMAT_CLASSES[format])) keys.push(null);
+  return h("div", { class: "fmt-legend" }, ...keys.map((format) => h("span", { class: "fmt-key" },
+    h("span", { class: `fmt-swatch ${formatClass(format)}` }), format ? tv(format) : t("Format not set"))));
+}
+
+function bookTipLines(book) {
+  const details = [book.author, book.pub_year, book.pages ? t("{n} pages", { n: num(book.pages) }) : null, book.format ? tv(book.format) : null];
+  return [h("strong", { text: book.title }), details.filter(Boolean).join(" · ")];
+}
+
+function attachBookTip(element, book, focusable) {
+  element.addEventListener("pointermove", (event) => showTipContent(event.clientX, event.clientY, bookTipLines(book)));
+  element.addEventListener("pointerleave", hideTip);
+  element.addEventListener("click", () => goToBook(book));
+  if (focusable) {
+    element.tabIndex = 0;
+    element.setAttribute("role", "link");
+    element.setAttribute("aria-label", [book.title, book.author].filter(Boolean).join(", "));
+    element.addEventListener("focus", () => {
+      const box = element.getBoundingClientRect();
+      showTipContent(box.left + box.width / 2, box.top, bookTipLines(book));
+    });
+    element.addEventListener("blur", hideTip);
+    element.addEventListener("keydown", (event) => { if (event.key === "Enter") goToBook(book); });
+  }
+}
+
+const allBooks = (data) => data.groups.flatMap((group) => group.books);
+const noBooks = () => h("div", { class: "chart-empty", text: t("No data for this selection.") });
+
+// One pile per group, each book a slab lying on the shelf. Longer books are wider slabs.
+function stackChart(data) {
+  const books = allBooks(data);
+  if (!books.length) return noBooks();
+  const groups = data.ordered ? data.groups : data.groups.filter((group) => group.books.length);
+  const most = Math.max(...groups.map((group) => group.books.length));
+  const slab = Math.max(3, Math.min(12, Math.floor((230 - most * 2) / most)));
+  const longest = Math.max(...books.map((book) => book.pages || 0)) || 1;
+  const focusable = books.length <= KEYBOARD_MARK_LIMIT;
+  const piles = groups.map((group) => h("div", { class: "pile" },
+    h("span", { class: "pile-count", text: group.books.length ? num(group.books.length) : "" }),
+    h("div", { class: "pile-books" }, ...group.books.map((book) => {
+      const width = book.pages ? 55 + 45 * Math.min(1, book.pages / longest) : 75;
+      const element = h("div", {
+        class: `slab ${formatClass(book.format)}`,
+        style: `height:${slab}px;width:${width}%`,
+      });
+      attachBookTip(element, book, focusable);
+      return element;
+    })),
+    h("span", { class: "pile-label", text: tv(group.label), "data-tip": tv(group.label) })));
+  // Long names in narrow columns are slanted, so they stay whole.
+  const slanted = piles.length > 8;
+  return h("div", { class: `stack-chart${slanted ? " slanted" : ""}` },
+    h("div", { class: "piles", style: `grid-template-columns:repeat(${piles.length}, minmax(0, 1fr))`, role: "img", "aria-label": t("Each book is a slab in its group's pile. Use the Table button for the numbers.") }, ...piles),
+    formatLegend(books.map((book) => book.format)));
+}
+
+// A bookcase per group: standing spines, taller for longer books, ten to a shelf.
+function shelfChart(data) {
+  const books = allBooks(data);
+  if (!books.length) return noBooks();
+  const longest = Math.max(...books.map((book) => book.pages || 0)) || 1;
+  const focusable = books.length <= KEYBOARD_MARK_LIMIT;
+  const PER_SHELF = 10;
+  const cases = data.groups.map((group) => {
+    const rows = [];
+    for (let i = 0; i < Math.max(1, group.books.length); i += PER_SHELF) rows.push(group.books.slice(i, i + PER_SHELF));
+    return h("div", { class: `bookcase${group.books.length ? "" : " empty"}` },
+      h("span", { class: "case-count", text: group.books.length ? num(group.books.length) : "–" }),
+      ...rows.reverse().map((row) => h("div", { class: "case-shelf" }, ...row.map((book) => {
+        const height = book.pages ? 34 + 30 * Math.min(1, book.pages / longest) : 46;
+        const spine = h("div", { class: `spine ${formatClass(book.format)}`, style: `height:${height}px` });
+        attachBookTip(spine, book, focusable);
+        return spine;
+      }))),
+      h("span", { class: "case-label", text: tv(group.label) }));
+  });
+  return h("div", { class: "shelf-chart" },
+    h("div", { class: "bookcases", role: "img", "aria-label": t("Each book is a spine on its group's shelf. Use the Table button for the numbers.") }, ...cases),
+    formatLegend(books.map((book) => book.format)));
+}
+
+// Books by publication decade: a column of small squares per decade, one
+// square per book, three to a row. Labels are the decade's first year, and
+// only every few are written when the columns are narrow, so none overlap.
+function decadeChart(data, width) {
+  const groups = data.groups;
+  if (!groups.some((group) => group.books.length)) return noBooks();
+  const margin = { top: 18, right: 4, bottom: 24, left: 4 };
+  const band = (width - margin.left - margin.right) / groups.length;
+  const perRow = band >= 44 ? 3 : band >= 30 ? 2 : 1;
+  const size = Math.max(5, Math.min(11, Math.floor((band - 6) / perRow) - 2));
+  const step = size + 2;
+  const rowsOf = (count) => Math.ceil(count / perRow);
+  const tallest = Math.max(1, ...groups.map((group) => rowsOf(group.books.length)));
+  const height = margin.top + tallest * step + margin.bottom + 4;
+  const base = height - margin.bottom;
+  // A label needs about 34px. Narrower columns label every second or third decade.
+  const labelEvery = Math.max(1, Math.ceil(34 / band));
+  const svg = s("svg", { class: "units-chart", width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
+    "aria-label": t("Each square is a book, in the column of its publication decade. Use the Table button for the numbers.") });
+  svg.append(s("rect", { class: "shelf", x: margin.left, y: base + 1, width: width - margin.left - margin.right, height: 3 }));
+  const focusable = groups.reduce((sum, group) => sum + group.books.length, 0) <= KEYBOARD_MARK_LIMIT;
+  groups.forEach((group, position) => {
+    const center = margin.left + band * (position + 0.5);
+    group.books.forEach((book, index) => {
+      const row = Math.floor(index / perRow);
+      const inRow = Math.min(perRow, group.books.length - row * perRow);
+      const x = center + ((index % perRow) - inRow / 2) * step + 1;
+      const unit = s("rect", { class: `unit ${formatClass(book.format)}`, x, y: base - (row + 1) * step + 1, width: size, height: size });
+      attachBookTip(unit, book, focusable);
+      svg.append(unit);
+    });
+    if (group.books.length) {
+      const count = s("text", { class: "units-count", x: center, y: base - rowsOf(group.books.length) * step - 4, "text-anchor": "middle" });
+      count.textContent = num(group.books.length);
+      svg.append(count);
+    }
+    if (position % labelEvery === 0) {
+      const label = s("text", { class: "units-label", x: center, y: height - 7, "text-anchor": "middle" });
+      label.textContent = String(group.key);
+      svg.append(label);
+    }
+  });
+  return h("div", {}, svg, formatLegend(groups.flatMap((group) => group.books.map((book) => book.format))));
+}
+
+// Books by publication year as a grid: a row per century (18, 19, 20) and a
+// column per year within it (00 to 99). The darker a square, the more books
+// published that year. Years still to come aren't drawn.
+const HEAT_STEPS = 5;
+
+function heatChart(data, width) {
+  const byYear = new Map(data.groups.filter((group) => group.books.length).map((group) => [Number(group.key), group.books]));
+  if (!byYear.size) return noBooks();
+  const years = [...byYear.keys()];
+  const firstCentury = Math.floor(Math.min(...years) / 100);
+  const lastCentury = Math.floor(Math.max(...years) / 100);
+  const thisYear = new Date().getFullYear();
+  const left = 28;
+  const top = 18;
+  const cell = Math.max(6, Math.min(16, Math.floor((width - left - 4) / 100)));
+  const gridWidth = cell * 100;
+  const rows = lastCentury - firstCentury + 1;
+  const height = top + rows * (cell + 6) + 4;
+  const svg = s("svg", { class: "heat-chart", width: left + gridWidth + 4, height, viewBox: `0 0 ${left + gridWidth + 4} ${height}`, role: "img",
+    "aria-label": t("Each square is a year, darker with more books. Use the Table button for the numbers.") });
+  for (let tens = 0; tens < 100; tens += 10) {
+    const label = s("text", { class: "heat-axis", x: left + tens * cell + cell / 2, y: 11, "text-anchor": "middle" });
+    label.textContent = String(tens).padStart(2, "0");
+    svg.append(label);
+  }
+  const stepOf = (count) => Math.min(HEAT_STEPS, count) - 1;
+  for (let century = firstCentury; century <= lastCentury; century++) {
+    const y = top + (century - firstCentury) * (cell + 6);
+    const label = s("text", { class: "heat-axis century", x: left - 6, y: y + cell / 2 + 4, "text-anchor": "end" });
+    label.textContent = String(century);
+    svg.append(label);
+    for (let digits = 0; digits < 100; digits++) {
+      const year = century * 100 + digits;
+      if (year > thisYear) break;
+      const books = byYear.get(year) || [];
+      const square = s("rect", {
+        class: books.length ? `heat-cell step-${stepOf(books.length)}` : "heat-cell empty",
+        x: left + digits * cell + 0.5, y: y + 0.5, width: cell - 1, height: cell - 1,
+      });
+      if (books.length) {
+        const lines = () => [h("strong", { text: `${year} · ${t(books.length === 1 ? "1 book" : "{n} books", { n: num(books.length) })}` }),
+          ...books.slice(0, 6).map((book) => book.title), books.length > 6 ? t("and {n} more", { n: num(books.length - 6) }) : null].filter(Boolean);
+        square.addEventListener("pointermove", (event) => showTipContent(event.clientX, event.clientY, lines()));
+        square.addEventListener("pointerleave", hideTip);
+        if (books.length === 1) square.addEventListener("click", () => goToBook(books[0]));
+      }
+      svg.append(square);
+    }
+  }
+  const legend = h("div", { class: "heat-legend" },
+    h("span", { text: t("Books a year") }),
+    ...Array.from({ length: HEAT_STEPS }, (_, step) => h("span", { class: "heat-key" },
+      h("span", { class: `heat-swatch step-${step}` }), step === HEAT_STEPS - 1 ? `${HEAT_STEPS}+` : String(step + 1))));
+  return h("div", { class: "heat-wrap" }, svg, legend);
+}
+
+function groupsTable(data) {
+  const rows = data.groups.filter((group) => group.books.length);
+  return h("div", { class: "table-wrap" },
+    h("table", { class: "data-table" },
+      h("thead", {}, h("tr", {}, h("th", { text: tv(labelOf(state.meta.dimensions, data.dimension)) }), h("th", { class: "num", text: t("Books") }), h("th", { text: t("Titles") }))),
+      h("tbody", {}, ...rows.map((group) => h("tr", {},
+        h("td", { text: tv(group.label) }),
+        h("td", { class: "num", text: num(group.books.length) }),
+        h("td", { class: "titles", text: group.books.map((book) => book.title).join(", ") }))))));
+}
+
+// Arcs of a ring, with a gap between them. Angles start at the top, clockwise.
+function arcPath(cx, cy, outer, inner, start, end) {
+  const point = (radius, angle) => [cx + radius * Math.sin(angle), cy - radius * Math.cos(angle)];
+  const large = end - start > Math.PI ? 1 : 0;
+  const [x1, y1] = point(outer, start);
+  const [x2, y2] = point(outer, end);
+  const [x3, y3] = point(inner, end);
+  const [x4, y4] = point(inner, start);
+  return `M${x1},${y1}A${outer},${outer} 0 ${large} 1 ${x2},${y2}L${x3},${y3}A${inner},${inner} 0 ${large} 0 ${x4},${y4}Z`;
+}
+
+// Each language keeps its color whatever else is shown.
+function categoryClass(data, row, index) {
+  if (data.dimension === "language") {
+    const position = state.meta.languages.indexOf(row.key);
+    if (position >= 0 && position < 3) return `cat-${position}`;
+  }
+  return index < 3 ? `cat-${index}` : "fmt-none";
+}
+
+// Formats keep their own colors here too, as in every other chart.
+function donutClass(data, row, index) {
+  return data.dimension === "format" ? formatClass(row.key) : categoryClass(data, row, index);
+}
+
+function donutChart(data) {
+  const rows = data.rows.filter((row) => row.value > 0);
+  if (!rows.length) return noBooks();
+  const total = rows.reduce((sum, row) => sum + row.value, 0);
+  const size = 168;
+  const center = size / 2;
+  const outer = 80;
+  const inner = 54;
+  const svg = s("svg", { class: "donut", width: size, height: size, viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": t("Donut chart. The list beside it has the values.") });
+  let angle = 0;
+  rows.forEach((row, index) => {
+    const share = row.value / total;
+    const end = angle + share * Math.PI * 2;
+    const shape = rows.length === 1
+      ? s("circle", { cx: center, cy: center, r: (outer + inner) / 2, class: `ring ${donutClass(data, row, index)}`, "stroke-width": outer - inner, fill: "none" })
+      : s("path", { class: `arc ${donutClass(data, row, index)}`, d: arcPath(center, center, outer, inner, angle, end) });
+    attachTip(shape, { ...row, label: tv(row.label), share: share * 100 }, data.metric);
+    svg.append(shape);
+    angle = end;
+  });
+  const middle = s("text", { class: "donut-total", x: center, y: center + 4, "text-anchor": "middle" });
+  middle.textContent = num(total);
+  const unit = s("text", { class: "donut-unit", x: center, y: center + 22, "text-anchor": "middle" });
+  unit.textContent = metricUnit(total, data.metric);
+  svg.append(middle, unit);
+  return h("div", { class: "donut-chart" }, svg,
+    h("ul", { class: "donut-legend" }, ...rows.map((row, index) => h("li", {},
+      h("span", { class: `fmt-swatch ${donutClass(data, row, index)}` }),
+      h("span", { class: "donut-name", text: tv(row.label) })))));
+}
+
+// One bar split by format, to see at a glance which one wins.
+function splitChart(data) {
+  const rows = data.rows.filter((row) => row.value > 0);
+  if (!rows.length) return noBooks();
+  const order = Object.keys(FORMAT_CLASSES);
+  const sorted = data.dimension === "format"
+    ? [...rows].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))
+    : rows;
+  const total = sorted.reduce((sum, row) => sum + row.value, 0);
+  const lead = [...sorted].sort((a, b) => b.value - a.value)[0];
+  const classOf = (row, index) => (data.dimension === "format" ? formatClass(row.key) : categoryClass(data, row, index));
+  return h("div", { class: "split-chart" },
+    h("p", { class: "split-lead" },
+      h("strong", { text: shareText((lead.value / total) * 100) }),
+      " ", t("of your {unit} are {value}", { unit: metricUnit(2, data.metric), value: tv(lead.label).toLowerCase() })),
+    h("div", { class: "split-bar", role: "img", "aria-label": sorted.map((row) => `${tv(row.label)} ${shareText((row.value / total) * 100)}`).join(", ") },
+      ...sorted.map((row, index) => {
+        const share = (row.value / total) * 100;
+        const part = h("div", { class: `split-part ${classOf(row, index)}`, style: `flex:${row.value}` },
+          share >= 9 ? h("span", { text: shareText(share) }) : null);
+        attachTip(part, { ...row, label: tv(row.label), share }, data.metric);
+        return part;
+      })),
+    h("ul", { class: "split-legend" }, ...sorted.map((row, index) => h("li", {},
+      h("span", { class: `fmt-swatch ${classOf(row, index)}` }),
+      h("span", { class: "donut-name", text: tv(row.label) }),
+      h("span", { class: "donut-value", text: `${formatValue(row.value, data.metric)} ${metricUnit(row.value, data.metric)}` })))));
+}
+
+// Everyone who gave or recommended books, with how many and how good they were.
+function peopleChart(data) {
+  if (!data.people.length) {
+    return h("div", { class: "chart-empty", text: t("Nobody yet. Fill in “Who or where it came from” on a book.") });
+  }
+  const most = Math.max(...data.people.map((person) => person.books));
+  return h("div", { class: "people" },
+    h("div", { class: "people-head" }, h("span", { text: t("Person") }), h("span", { text: t("Books") }), h("span", { text: t("Average rating") })),
+    ...data.people.map((person) => {
+      const kinds = [
+        person.gifts ? t(person.gifts === 1 ? "1 gift" : "{n} gifts", { n: num(person.gifts) }) : null,
+        person.recommendations ? t(person.recommendations === 1 ? "1 recommendation" : "{n} recommendations", { n: num(person.recommendations) }) : null,
+      ].filter(Boolean).join(" · ");
+      return h("div", { class: "person" },
+        h("div", { class: "person-name" }, h("strong", { text: person.name }), h("span", { class: "muted", text: kinds })),
+        h("div", { class: "person-books" },
+          h("div", { class: "person-bar", style: `width:calc((100% - 32px) * ${person.books / most})` }),
+          h("span", { text: num(person.books) })),
+        person.avg_rating === null
+          ? h("span", { class: "muted small", text: t("Not rated") })
+          : ratingStars(person.avg_rating));
+    }));
+}
+
+function peopleTable(data) {
+  return h("div", { class: "table-wrap" },
+    h("table", { class: "data-table" },
+      h("thead", {}, h("tr", {}, ...[t("Person"), t("Gifts"), t("Recommendations"), t("Books"), t("Average rating")].map((text, index) => h("th", { class: index ? "num" : "", text })))),
+      h("tbody", {}, ...data.people.map((person) => h("tr", {},
+        h("td", { text: person.name }),
+        h("td", { class: "num", text: num(person.gifts) }),
+        h("td", { class: "num", text: num(person.recommendations) }),
+        h("td", { class: "num", text: num(person.books) }),
+        h("td", { class: "num", text: person.avg_rating === null ? "–" : Number(person.avg_rating).toFixed(1) }))))));
+}
+
+// The daily tracker: a square per day, months across and days down, like a
+// paper reading log. Each reading is a block of squares in a soft tone, the
+// tones taking turns from one book to the next, outlined boldly around the
+// whole period with fine lines between its days. Books read at the same time
+// sit side by side within the month.
+const TRACKER_TONES = 6;
+
+function trackerSegments(data, year) {
+  const months = Array.from({ length: 12 }, () => []);
+  data.readings.forEach((reading, index) => {
+    const first = new Date(Math.max(parseDay(reading.start).getTime(), Date.UTC(year, 0, 1)));
+    const last = new Date(Math.min(parseDay(reading.end).getTime(), Date.UTC(year, 11, 31)));
+    if (last < first) return;
+    for (let month = first.getUTCMonth(); month <= last.getUTCMonth(); month++) {
+      const from = month === first.getUTCMonth() ? first.getUTCDate() : 1;
+      const to = month === last.getUTCMonth() ? last.getUTCDate() : daysInMonth(year, month);
+      months[month].push({ index, from, to });
+    }
+  });
+  // Overlapping readings get lanes, so each keeps its own column inside the month.
+  return months.map((segments) => {
+    const ends = [];
+    segments.sort((a, b) => a.from - b.from || b.to - a.to).forEach((segment) => {
+      let lane = ends.findIndex((end) => end < segment.from);
+      if (lane === -1) lane = ends.length;
+      ends[lane] = segment.to;
+      segment.lane = lane;
+    });
+    return { segments, lanes: Math.max(1, ends.length) };
+  });
+}
+
+function trackerChart(data) {
+  const year = Number(data.year);
+  const cell = 21;
+  const gap = 6;
+  const left = 22;
+  const top = 20;
+  const width = left + 12 * cell + 11 * gap + 2;
+  const height = top + 31 * cell + 2;
+  const xOf = (month) => left + month * (cell + gap) + 1;
+  const yOf = (day) => top + (day - 1) * cell + 1;
+  const svg = s("svg", {
+    class: "tracker", width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
+    "aria-label": t("Daily reading tracker for {year}. Use the Table button for the dates.", { year }),
+  });
+  const initials = t("J F M A M J J A S O N D").split(" ");
+  initials.forEach((letter, month) => {
+    const label = s("text", { class: "tracker-month", x: xOf(month) + cell / 2, y: 12, "text-anchor": "middle" });
+    label.textContent = letter;
+    svg.append(label);
+    // The empty grid: one square per day of the month.
+    const days = daysInMonth(year, month);
+    svg.append(s("rect", { class: "tracker-paper", x: xOf(month), y: yOf(1), width: cell, height: days * cell }));
+    for (let day = 2; day <= days; day++) {
+      svg.append(s("line", { class: "tracker-rule", x1: xOf(month), x2: xOf(month) + cell, y1: yOf(day), y2: yOf(day) }));
+    }
+  });
+  for (let day = 1; day <= 31; day++) {
+    const label = s("text", { class: "tracker-day", x: left - 6, y: yOf(day) + cell / 2 + 3.5, "text-anchor": "end" });
+    label.textContent = day;
+    svg.append(label);
+  }
+
+  const pieces = new Map();
+  trackerSegments(data, year).forEach(({ segments, lanes }, month) => {
+    const laneWidth = cell / lanes;
+    for (const segment of segments) {
+      const reading = data.readings[segment.index];
+      const x = xOf(month) + segment.lane * laneWidth;
+      const y = yOf(segment.from);
+      const h2 = (segment.to - segment.from + 1) * cell;
+      const group = s("g", { class: `tracker-reading tone-${segment.index % TRACKER_TONES}${reading.ongoing ? " ongoing" : ""}` },
+        s("rect", { class: "tracker-fill", x, y, width: laneWidth, height: h2 }));
+      for (let day = segment.from + 1; day <= segment.to; day++) {
+        group.append(s("line", { class: "tracker-inner", x1: x, x2: x + laneWidth, y1: yOf(day), y2: yOf(day) }));
+      }
+      group.append(s("rect", { class: "tracker-outline", x, y, width: laneWidth, height: h2 }));
+      if (!pieces.has(segment.index)) pieces.set(segment.index, []);
+      pieces.get(segment.index).push(group);
+      svg.append(group);
+    }
+  });
+
+  // Hovering any piece of a reading lights up the whole of it, across months.
+  pieces.forEach((groups, index) => {
+    const reading = data.readings[index];
+    const lines = () => [h("strong", { text: reading.title }),
+      reading.ongoing ? t("Since {date}, still reading", { date: shortDate(reading.start) }) : `${shortDate(reading.start)} – ${shortDate(reading.end)}`];
+    const light = (on) => groups.forEach((group) => group.classList.toggle("active", on));
+    groups.forEach((group, position) => {
+      group.addEventListener("pointermove", (event) => { light(true); showTipContent(event.clientX, event.clientY, lines()); });
+      group.addEventListener("pointerleave", () => { light(false); hideTip(); });
+      group.addEventListener("click", () => goToBook({ id: reading.book_id }));
+      if (position === 0 && data.readings.length <= KEYBOARD_MARK_LIMIT) {
+        group.setAttribute("tabindex", "0");
+        group.setAttribute("role", "link");
+        group.setAttribute("aria-label", `${reading.title}: ${lines()[1]}`);
+        group.addEventListener("focus", () => { const box = group.getBoundingClientRect(); light(true); showTipContent(box.right, box.top, lines()); });
+        group.addEventListener("blur", () => { light(false); hideTip(); });
+        group.addEventListener("keydown", (event) => { if (event.key === "Enter") goToBook({ id: reading.book_id }); });
+      }
+    });
+  });
+
+  const days = new Set();
+  data.readings.forEach((reading) => {
+    const first = Math.max(parseDay(reading.start).getTime(), Date.UTC(year, 0, 1));
+    const last = Math.min(parseDay(reading.end).getTime(), Date.UTC(year, 11, 31));
+    for (let time = first; time <= last; time += DAY_MS) days.add(time);
+  });
+  return h("div", { class: "tracker-wrap" },
+    h("p", { class: "tracker-summary" }, h("strong", { text: num(days.size) }),
+      ` ${t(days.size === 1 ? "day with a book open in {year}" : "days with a book open in {year}", { year })}`),
+    svg);
+}
+
+function trackerView(data, widget) {
+  if (data.noYear) {
+    return h("div", { class: "chart-empty", text: t("Choose a year in “Finished in” above to see its daily tracker.") });
+  }
   const notes = [];
-  if (data.readings.some((reading) => reading.ongoing)) notes.push("Lighter bars are books you're still reading.");
+  if (data.readings.some((reading) => reading.ongoing)) notes.push(t("Dashed outlines are books you're still reading."));
   if (data.without_start) {
-    const which = data.without_start === 1 ? "reading finished this year has" : "readings finished this year have";
-    notes.push(`${num(data.without_start)} ${which} no start date, so ${data.without_start === 1 ? "it isn't" : "they aren't"} drawn.`);
+    notes.push(t(data.without_start === 1 ? "1 reading finished this year has no start date, so it isn't drawn." : "{n} readings finished this year have no start date, so they aren't drawn.", { n: num(data.without_start) }));
   }
   let content;
   if (state.tableOpen.has(widget.id)) content = calendarTable(data);
-  else if (!data.readings.length) content = h("div", { class: "chart-empty", text: `No readings with a start date in ${data.year}.` });
-  else content = calendarChart(data, width);
-  return h("div", { class: "calendar-view" },
-    h("div", { class: "cal-toolbar" }, calendarYearSelect(widget)),
-    content,
-    notes.length ? h("p", { class: "card-note", text: notes.join(" ") }) : null);
+  else if (!data.readings.length) content = h("div", { class: "chart-empty", text: t("No readings with a start date in {year}.", { year: data.year }) });
+  else content = trackerChart(data);
+  return h("div", {}, content, notes.length ? h("p", { class: "card-note", text: notes.join(" ") }) : null);
 }
 
 // --- Comparisons -------------------------------------------------------------
 
 function compareItems(data) {
   if (data.kind === "values") {
-    return data.metrics.map((metric) => ({ label: metric.label, values: metric.values, metric: metric.id }));
+    return data.metrics.map((metric) => ({ label: tv(metric.label), values: metric.values, metric: metric.id }));
   }
-  return data.rows.map((row) => ({ label: row.label, values: row.values, metric: data.metric }));
+  return data.rows.map((row) => ({ label: tv(row.label), values: row.values, metric: data.metric }));
 }
 
 function compareLegend(series) {
   return h("div", { class: "cmp-legend" }, ...series.map((name, index) => h("span", { class: `cmp-key cmp-${index}` },
-    h("span", { class: `cmp-swatch cmp-${index}` }), name)));
+    h("span", { class: `cmp-swatch cmp-${index}` }), tv(name))));
 }
 
 // Outlined bars with the values written in each series' color, as the user chose.
@@ -1827,7 +2458,7 @@ function compareRows(items, series, ownScale) {
   return h("div", { class: "cmp-rows" }, ...items.map((item) => {
     const peak = ownScale ? peakOf(item.values) : shared;
     return h("div", { class: "cmp-row" },
-      h("div", { class: "cmp-label", text: item.label, title: item.label }),
+      h("div", { class: "cmp-label", text: item.label, "data-tip": item.label }),
       h("div", { class: "cmp-pair" }, ...item.values.map((value, index) => {
         const line = h("div", {
           class: "cmp-line", tabIndex: 0,
@@ -1845,18 +2476,18 @@ function compareChart(data) {
   let items = compareItems(data);
   if (data.kind === "years" && !data.ordered) items = items.slice(0, TOP_BARS);
   if (!items.length || items.every((item) => item.values.every((value) => !value))) {
-    return h("div", { class: "chart-empty", text: "No data for this selection." });
+    return h("div", { class: "chart-empty", text: t("No data for this selection.") });
   }
   return h("div", {}, compareLegend(data.series), compareRows(items, data.series, data.kind === "values"));
 }
 
 function compareTable(data) {
   const items = compareItems(data).filter((item) => item.values.some(Boolean));
-  const first = data.kind === "values" ? "Measure" : labelOf(state.meta.dimensions, data.dimension);
+  const first = data.kind === "values" ? t("Measure") : tv(labelOf(state.meta.dimensions, data.dimension));
   return h("div", { class: "table-wrap" },
     h("table", { class: "data-table" },
       h("thead", {}, h("tr", {}, h("th", { text: first }),
-        ...data.series.map((name) => h("th", { class: "num", text: name })))),
+        ...data.series.map((name) => h("th", { class: "num", text: tv(name) })))),
       h("tbody", {}, ...items.map((item) => h("tr", {},
         h("td", { text: item.label }),
         ...item.values.map((value) => h("td", { class: "num", text: formatValue(value, item.metric) })))))));
@@ -1869,14 +2500,558 @@ function dataTable(data, widget) {
   return h("div", { class: "table-wrap" },
     h("table", { class: "data-table" },
       h("thead", {}, h("tr", {},
-        h("th", { text: labelOf(state.meta.dimensions, widget.dimension) }),
-        h("th", { class: "num", text: labelOf(state.meta.metrics, widget.metric) }),
-        shares ? h("th", { class: "num", text: "% of total" }) : null)),
+        h("th", { text: tv(labelOf(state.meta.dimensions, widget.dimension)) }),
+        h("th", { class: "num", text: tv(labelOf(state.meta.metrics, widget.metric)) }),
+        shares ? h("th", { class: "num", text: t("% of total") }) : null)),
       h("tbody", {}, ...rows.map((row) => h("tr", {},
-        h("td", { text: row.label }),
+        h("td", { text: tv(row.label) }),
         h("td", { class: "num", text: formatValue(row.value, data.metric) }),
         shares ? h("td", { class: "num", text: shareText(row.share) }) : null)))));
 }
+
+// --- Searchable dropdowns ------------------------------------------------------
+//
+// Every <select> gets a button that opens a list with a search box. The select
+// stays in the page, hidden, as the source of truth: forms read it, code sets
+// it, and picking an option fires its change event as before.
+
+const nativeValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+const nativeIndex = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex");
+const combos = new Set();
+let openCombo = null;
+
+function comboName(select) {
+  if (select.getAttribute("aria-label")) return select.getAttribute("aria-label");
+  const label = select.closest("label");
+  if (!label) return "";
+  // Only the label's own words, not the option texts inside it.
+  return [...label.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join(" ").trim();
+}
+
+function syncCombo(select) {
+  const combo = select.combo;
+  if (!combo) return;
+  const option = select.options[nativeIndex.get.call(select)];
+  combo.text.textContent = option ? option.textContent : "";
+  combo.button.disabled = select.disabled;
+  // An empty choice is highlighted in the book form, like other empty fields.
+  combo.button.classList.toggle("is-empty", nativeValue.get.call(select) === "");
+}
+
+function enhanceSelect(select) {
+  if (select.combo || select.multiple) return;
+  const text = h("span", { class: "combo-text" });
+  const button = h("button", {
+    type: "button", class: "combo-button", "aria-haspopup": "listbox", "aria-expanded": "false",
+  }, text, icon("down"));
+  const name = comboName(select);
+  if (name) button.setAttribute("aria-label", name);
+  button.addEventListener("click", () => (openCombo && openCombo.select === select ? closeCombo() : openComboFor(select)));
+  button.addEventListener("keydown", (event) => {
+    if (["ArrowDown", "ArrowUp", "Enter", " "].includes(event.key)) {
+      event.preventDefault();
+      openComboFor(select);
+    }
+  });
+  select.combo = { button, text };
+  select.classList.add("combo-native");
+  select.tabIndex = -1;
+  select.after(button);
+  // Code that sets the value or changes the options keeps the button in step.
+  Object.defineProperty(select, "value", {
+    configurable: true,
+    get() { return nativeValue.get.call(this); },
+    set(value) { nativeValue.set.call(this, value); syncCombo(this); },
+  });
+  Object.defineProperty(select, "selectedIndex", {
+    configurable: true,
+    get() { return nativeIndex.get.call(this); },
+    set(index) { nativeIndex.set.call(this, index); syncCombo(this); },
+  });
+  new MutationObserver(() => syncCombo(select)).observe(select, { childList: true, subtree: true, attributes: true });
+  select.addEventListener("change", () => syncCombo(select));
+  combos.add(select);
+  syncCombo(select);
+}
+
+// Dropdowns, date fields and fields with suggestions, all drawn by the page.
+function enhanceSelects(root) {
+  if (!root.querySelectorAll) return;
+  const all = (selector) => [...(root.matches && root.matches(selector) ? [root] : []), ...root.querySelectorAll(selector)];
+  all("select").forEach(enhanceSelect);
+  all('input[type="date"]').forEach(enhanceDate);
+  all("input[data-suggest]").forEach(enhanceSuggest);
+}
+
+function comboEntries(select) {
+  const entries = [];
+  for (const child of select.children) {
+    if (child.tagName === "OPTGROUP") {
+      entries.push({ group: child.label });
+      for (const option of child.children) entries.push({ option });
+    } else if (child.tagName === "OPTION") {
+      entries.push({ option: child });
+    }
+  }
+  return entries;
+}
+
+function openComboFor(select) {
+  closeCombo();
+  closeFloat();
+  const { button } = select.combo;
+  const search = h("input", { type: "search", class: "combo-search", placeholder: t("Search…"), "aria-label": t("Search {name}", { name: comboName(select) || t("options") }), autocomplete: "off" });
+  const list = h("ul", { class: "combo-list", role: "listbox", tabIndex: -1 });
+  const panel = h("div", { class: "combo-panel" }, h("div", { class: "combo-search-wrap" }, icon("search"), search), list);
+  // Inside a dialog the panel must live in the dialog, or it would sit under it.
+  (select.closest("dialog") || document.body).append(panel);
+  const state = { select, panel, search, list, items: [], active: -1 };
+  openCombo = state;
+  button.setAttribute("aria-expanded", "true");
+
+  const render = () => {
+    const query = nameKey(search.value);
+    const current = nativeValue.get.call(select);
+    const rows = [];
+    state.items = [];
+    let group = null;
+    for (const entry of comboEntries(select)) {
+      if (entry.group !== undefined) {
+        group = h("li", { class: "combo-group", role: "presentation", text: entry.group });
+        continue;
+      }
+      const { option } = entry;
+      if (query && !nameKey(option.textContent).includes(query)) continue;
+      if (group) { rows.push(group); group = null; }
+      const item = h("li", {
+        class: "combo-option", role: "option", id: `combo-${combos.size}-${state.items.length}`,
+        "aria-selected": String(option.value === current),
+      }, h("span", { text: option.textContent }), option.value === current ? icon("check") : null);
+      if (option.disabled) item.setAttribute("aria-disabled", "true");
+      item.addEventListener("pointerdown", (event) => event.preventDefault());
+      item.addEventListener("click", () => choose(option));
+      state.items.push({ item, option });
+      rows.push(item);
+    }
+    list.replaceChildren(...(rows.length ? rows : [h("li", { class: "combo-none", text: t("No matches") })]));
+    const selected = state.items.findIndex((entry) => entry.option.value === current);
+    setActive(query ? 0 : Math.max(0, selected));
+  };
+
+  const setActive = (index) => {
+    state.items.forEach(({ item }) => item.classList.remove("active"));
+    state.active = state.items.length ? Math.max(0, Math.min(index, state.items.length - 1)) : -1;
+    const entry = state.items[state.active];
+    if (entry) {
+      entry.item.classList.add("active");
+      search.setAttribute("aria-activedescendant", entry.item.id);
+      entry.item.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  const choose = (option) => {
+    if (option.disabled) return;
+    const changed = nativeValue.get.call(select) !== option.value;
+    select.value = option.value;
+    closeCombo(true);
+    if (changed) {
+      select.dispatchEvent(new Event("input", { bubbles: true }));
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  };
+
+  search.setAttribute("role", "combobox");
+  search.setAttribute("aria-expanded", "true");
+  search.setAttribute("aria-controls", list.id = `combo-list-${combos.size}`);
+  search.addEventListener("input", render);
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown") { event.preventDefault(); setActive(state.active + 1); }
+    else if (event.key === "ArrowUp") { event.preventDefault(); setActive(state.active - 1); }
+    else if (event.key === "Enter") {
+      event.preventDefault();
+      if (state.items[state.active]) choose(state.items[state.active].option);
+    } else if (event.key === "Escape") {
+      // Closes only the list, not the dialog around it.
+      event.preventDefault();
+      event.stopPropagation();
+      closeCombo(true);
+    } else if (event.key === "Tab") closeCombo();
+  });
+  render();
+  placeCombo();
+  search.focus();
+}
+
+function placeCombo() {
+  if (!openCombo) return;
+  const { panel, select } = openCombo;
+  const box = select.combo.button.getBoundingClientRect();
+  const width = Math.max(box.width, 220);
+  panel.style.width = `${width}px`;
+  panel.style.left = `${Math.max(8, Math.min(box.left, window.innerWidth - width - 8))}px`;
+  const below = window.innerHeight - box.bottom - 12;
+  const height = Math.min(panel.scrollHeight, 340);
+  if (below < Math.min(height, 220) && box.top > below) {
+    panel.style.top = "";
+    panel.style.bottom = `${window.innerHeight - box.top + 4}px`;
+  } else {
+    panel.style.bottom = "";
+    panel.style.top = `${box.bottom + 4}px`;
+  }
+}
+
+function closeCombo(refocus) {
+  if (!openCombo) return;
+  const { panel, select } = openCombo;
+  openCombo = null;
+  panel.remove();
+  select.combo.button.setAttribute("aria-expanded", "false");
+  if (refocus) select.combo.button.focus();
+}
+
+// Selects added later, like the chart editor's, get the same treatment.
+new MutationObserver((changes) => {
+  for (const change of changes) {
+    for (const node of change.addedNodes) if (node.nodeType === Node.ELEMENT_NODE) enhanceSelects(node);
+  }
+}).observe(document.body, { childList: true, subtree: true });
+document.addEventListener("pointerdown", (event) => {
+  if (openCombo && !openCombo.panel.contains(event.target) && !openCombo.select.combo.button.contains(event.target)) closeCombo();
+});
+window.addEventListener("resize", () => closeCombo());
+document.addEventListener("scroll", (event) => {
+  if (openCombo && !openCombo.panel.contains(event.target)) placeCombo();
+}, true);
+// Resetting a form puts its fields back without telling anyone.
+document.addEventListener("reset", () => setTimeout(() => {
+  combos.forEach(syncCombo);
+  dateFields.forEach(syncDate);
+  document.querySelectorAll(".field-error").forEach((note) => note.remove());
+  document.querySelectorAll(".invalid").forEach((field) => field.classList.remove("invalid"));
+}));
+
+// --- Floating panels shared by dates and suggestions ----------------------------
+
+let openFloat = null;
+
+function closeFloat(refocus) {
+  if (!openFloat) return;
+  const { panel, anchor, onClose } = openFloat;
+  openFloat = null;
+  panel.remove();
+  if (onClose) onClose();
+  if (refocus) anchor.focus();
+}
+
+function showFloat(anchor, panel, onClose) {
+  closeFloat();
+  closeCombo();
+  (anchor.closest("dialog") || document.body).append(panel);
+  openFloat = { anchor, panel, onClose };
+  placeFloat();
+}
+
+function placeFloat() {
+  if (!openFloat) return;
+  const { anchor, panel } = openFloat;
+  const box = anchor.getBoundingClientRect();
+  const width = panel.offsetWidth;
+  panel.style.left = `${Math.max(8, Math.min(box.left, window.innerWidth - width - 8))}px`;
+  const height = panel.offsetHeight;
+  if (window.innerHeight - box.bottom - 8 < height && box.top > height + 8) {
+    panel.style.top = `${box.top - height - 4}px`;
+  } else {
+    panel.style.top = `${box.bottom + 4}px`;
+  }
+}
+
+document.addEventListener("pointerdown", (event) => {
+  if (openFloat && !openFloat.panel.contains(event.target) && !openFloat.anchor.contains(event.target)) closeFloat();
+});
+window.addEventListener("resize", () => closeFloat());
+document.addEventListener("scroll", (event) => {
+  if (openFloat && !openFloat.panel.contains(event.target)) placeFloat();
+}, true);
+
+// --- Suggestions as you type ---------------------------------------------------
+//
+// Fields like saga or country suggest what the library already has. The values
+// come from state.meta, named by the field's data-suggest.
+
+function enhanceSuggest(input) {
+  if (input.suggest) return;
+  input.suggest = true;
+  input.removeAttribute("list");
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-expanded", "false");
+  let items = [];
+  let active = -1;
+
+  const setActive = (index) => {
+    items.forEach(({ item }) => item.classList.remove("active"));
+    active = items.length ? (index + items.length) % items.length : -1;
+    if (items[active]) {
+      items[active].item.classList.add("active");
+      input.setAttribute("aria-activedescendant", items[active].item.id);
+      items[active].item.scrollIntoView({ block: "nearest" });
+    }
+  };
+  const pick = (value) => {
+    input.value = value;
+    closeFloat();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const open = () => {
+    const values = (state.meta && state.meta[input.dataset.suggest]) || [];
+    const query = nameKey(input.value);
+    const matches = alphabetical(values.filter((value) => (!query || nameKey(value).includes(query)) && nameKey(value) !== query)).slice(0, 50);
+    if (!matches.length) {
+      if (openFloat && openFloat.anchor === input) closeFloat();
+      return;
+    }
+    const list = h("ul", { class: "combo-list", role: "listbox", id: `suggest-${Math.random().toString(36).slice(2)}` });
+    items = matches.map((value, index) => {
+      const item = h("li", { class: "combo-option", role: "option", id: `${list.id}-${index}`, text: value });
+      item.addEventListener("pointerdown", (event) => event.preventDefault());
+      item.addEventListener("click", () => pick(value));
+      return { item, value };
+    });
+    list.replaceChildren(...items.map(({ item }) => item));
+    const panel = h("div", { class: "combo-panel suggest-panel" }, list);
+    panel.style.width = `${input.getBoundingClientRect().width}px`;
+    showFloat(input, panel, () => { input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); items = []; });
+    input.setAttribute("aria-expanded", "true");
+    input.setAttribute("aria-controls", list.id);
+    active = -1;
+  };
+  input.addEventListener("focus", open);
+  input.addEventListener("input", (event) => { if (event.isTrusted) open(); });
+  input.addEventListener("blur", () => { if (openFloat && openFloat.anchor === input) closeFloat(); });
+  input.addEventListener("keydown", (event) => {
+    const showing = openFloat && openFloat.anchor === input;
+    if (event.key === "ArrowDown") { event.preventDefault(); if (!showing) open(); else setActive(active + 1); }
+    else if (event.key === "ArrowUp" && showing) { event.preventDefault(); setActive(active - 1); }
+    else if (event.key === "Enter" && showing && items[active]) { event.preventDefault(); pick(items[active].value); }
+    else if (event.key === "Escape" && showing) { event.preventDefault(); event.stopPropagation(); closeFloat(); }
+  });
+}
+
+// --- Date fields ------------------------------------------------------------------
+//
+// The real date input stays hidden and keeps the value as YYYY-MM-DD. A button
+// shows the date and opens a calendar drawn by the page, which respects the
+// input's min and max. A typed date also works, in the calendar's own box.
+
+const nativeInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+const dateFields = new Set();
+const WEEKDAYS = t("Mo Tu We Th Fr Sa Su").split(" ");
+const isoDay = (date) => date.toISOString().slice(0, 10);
+
+function syncDate(input) {
+  const value = nativeInputValue.get.call(input);
+  input.dateButton.text.textContent = value ? shortDate(value) : t("Pick a date");
+  input.dateButton.button.classList.toggle("is-empty", !value);
+  input.dateButton.button.disabled = input.disabled;
+}
+
+function enhanceDate(input) {
+  if (input.dateButton) return;
+  const text = h("span", { class: "combo-text" });
+  const button = h("button", { type: "button", class: "combo-button date-button", "aria-haspopup": "dialog" }, text, icon("calendar"));
+  const name = comboName(input);
+  if (name) button.setAttribute("aria-label", name);
+  input.dateButton = { button, text };
+  input.classList.add("combo-native");
+  input.tabIndex = -1;
+  input.after(button);
+  Object.defineProperty(input, "value", {
+    configurable: true,
+    get() { return nativeInputValue.get.call(this); },
+    set(value) { nativeInputValue.set.call(this, value); syncDate(this); },
+  });
+  button.addEventListener("click", () => (openFloat && openFloat.anchor === button ? closeFloat() : openCalendar(input)));
+  dateFields.add(input);
+  syncDate(input);
+}
+
+function openCalendar(input) {
+  const { button } = input.dateButton;
+  const min = input.min || "0001-01-01";
+  const max = input.max || "9999-12-31";
+  const chosen = input.value;
+  const start = parseDay(chosen || (today() <= max ? today() : max));
+  let shown = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1));
+  let focusDay = isoDay(start);
+
+  const typed = h("input", { type: "text", class: "date-typed", placeholder: LANG === "es" ? "AAAA-MM-DD" : "YYYY-MM-DD", value: chosen, inputMode: "numeric", "aria-label": t("Type a date"), autocomplete: "off" });
+  const note = h("p", { class: "date-note", role: "status" });
+  const title = h("span", { class: "date-title", "aria-live": "polite" });
+  const grid = h("div", { class: "date-grid", role: "grid" });
+  const nav = (label, iconName, months) => iconButton(iconName, label, () => { shown = new Date(Date.UTC(shown.getUTCFullYear(), shown.getUTCMonth() + months, 1)); draw(); });
+  const panel = h("div", { class: "combo-panel date-panel", role: "dialog", "aria-label": t("Choose a date") },
+    h("div", { class: "date-typed-row" }, typed),
+    note,
+    h("div", { class: "date-head" },
+      nav(t("Previous year"), "left", -12), nav(t("Previous month"), "left", -1),
+      title,
+      nav(t("Next month"), "right", 1), nav(t("Next year"), "right", 12)),
+    grid,
+    h("div", { class: "date-foot" },
+      h("button", { type: "button", class: "ghost", text: t("Clear"), onclick: () => choose("") }),
+      h("button", { type: "button", class: "ghost", text: t("Today"), disabled: today() < min || today() > max, onclick: () => choose(today()) })));
+  // The year arrows are doubled chevrons.
+  panel.querySelectorAll(".date-head .icon-button")[0].append(icon("left"));
+  panel.querySelectorAll(".date-head .icon-button")[3].append(icon("right"));
+
+  const choose = (value) => {
+    const changed = input.value !== value;
+    input.value = value;
+    closeFloat(true);
+    if (changed) {
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  };
+
+  function draw() {
+    const year = shown.getUTCFullYear();
+    const month = shown.getUTCMonth();
+    title.textContent = `${capitalize(monthName(month))} ${year}`;
+    const offset = (shown.getUTCDay() + 6) % 7;
+    const cells = WEEKDAYS.map((day) => h("span", { class: "date-weekday", role: "columnheader", text: day }));
+    for (let i = 0; i < offset; i++) cells.push(h("span", { class: "date-blank" }));
+    for (let day = 1; day <= daysInMonth(year, month); day++) {
+      const iso = isoDay(new Date(Date.UTC(year, month, day)));
+      const cell = h("button", {
+        type: "button", class: "date-day", text: String(day), tabIndex: iso === focusDay ? 0 : -1,
+        disabled: iso < min || iso > max, "aria-label": shortDate(iso), "data-day": iso,
+        onclick: () => choose(iso),
+      });
+      if (iso === chosen) { cell.classList.add("chosen"); cell.setAttribute("aria-pressed", "true"); }
+      if (iso === today()) cell.classList.add("today");
+      cells.push(cell);
+    }
+    grid.replaceChildren(...cells);
+  }
+
+  grid.addEventListener("keydown", (event) => {
+    const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+    if (!(event.key in moves)) return;
+    event.preventDefault();
+    const next = new Date(parseDay(event.target.dataset.day || focusDay).getTime() + moves[event.key] * DAY_MS);
+    focusDay = isoDay(next);
+    shown = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth(), 1));
+    draw();
+    const cell = grid.querySelector(`[data-day="${focusDay}"]`);
+    if (cell) cell.focus();
+  });
+  panel.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeFloat(true); }
+  });
+  typed.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const value = typed.value.trim();
+    if (!value) return choose("");
+    const valid = /^\d{4}-\d{2}-\d{2}$/.test(value) && isoDay(parseDay(value)) === value;
+    if (!valid) note.textContent = t("Use the form YYYY-MM-DD, like 2026-03-14.");
+    else if (value < min) note.textContent = t("The earliest date allowed is {date}.", { date: shortDate(min) });
+    else if (value > max) note.textContent = t("The latest date allowed is {date}.", { date: shortDate(max) });
+    else choose(value);
+  });
+
+  draw();
+  showFloat(button, panel, () => button.setAttribute("aria-expanded", "false"));
+  button.setAttribute("aria-expanded", "true");
+  const focus = grid.querySelector(`[data-day="${focusDay}"]`);
+  (focus && !focus.disabled ? focus : typed).focus();
+}
+
+// --- Tooltips ------------------------------------------------------------------------
+//
+// Anything with data-tip shows it in a small label drawn by the page, after a
+// short pause on hover, or at once on keyboard focus.
+
+let hintTimer = null;
+
+function showHint(target) {
+  const hint = $("#hint");
+  hint.textContent = target.dataset.tip;
+  hint.hidden = false;
+  const box = target.getBoundingClientRect();
+  const width = hint.offsetWidth;
+  hint.style.left = `${Math.max(8, Math.min(box.left + box.width / 2 - width / 2, window.innerWidth - width - 8))}px`;
+  const below = box.bottom + 8 + hint.offsetHeight < window.innerHeight;
+  hint.style.top = `${below ? box.bottom + 6 : box.top - hint.offsetHeight - 6}px`;
+  // Inside an open dialog the hint must be in the dialog to be seen above it.
+  const dialog = target.closest("dialog");
+  if (dialog && hint.parentElement !== dialog) dialog.append(hint);
+  else if (!dialog && hint.parentElement !== document.body) document.body.append(hint);
+}
+
+function hideHint() {
+  clearTimeout(hintTimer);
+  $("#hint").hidden = true;
+}
+
+document.addEventListener("pointerover", (event) => {
+  const target = event.target.closest("[data-tip]");
+  if (!target) return;
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => { if (target.isConnected) showHint(target); }, 450);
+});
+document.addEventListener("pointerout", (event) => {
+  if (event.target.closest("[data-tip]")) hideHint();
+});
+document.addEventListener("focusin", (event) => {
+  const target = event.target.closest("[data-tip]");
+  if (target && target.matches(":focus-visible")) showHint(target);
+});
+document.addEventListener("focusout", hideHint);
+document.addEventListener("pointerdown", hideHint);
+
+// --- Form messages ---------------------------------------------------------------------
+//
+// Forms use novalidate, so the browser never shows its own bubbles. Problems
+// are written under each field instead, and cleared as soon as it changes.
+
+function fieldMessage(field) {
+  const v = field.validity;
+  if (v.valueMissing) return t("This is needed.");
+  if (v.badInput) return t("Enter a number.");
+  if (v.rangeUnderflow) return field.type === "date" ? t("Not before {date}.", { date: shortDate(field.min) }) : t("At least {n}.", { n: field.min });
+  if (v.rangeOverflow) return field.type === "date" ? t("Not after {date}.", { date: shortDate(field.max) }) : t("At most {n}.", { n: field.max });
+  if (v.stepMismatch) return field.step === "1" || field.step === "" ? t("Use a whole number.") : t("Use steps of {step}, like 4.2.", { step: field.step });
+  return t("Check this value.");
+}
+
+function validateForm(target) {
+  target.querySelectorAll(".field-error").forEach((note) => note.remove());
+  let first = null;
+  for (const field of target.querySelectorAll("input, select, textarea")) {
+    field.classList.remove("invalid");
+    if (field.disabled || field.checkValidity()) continue;
+    field.classList.add("invalid");
+    const shown = field.dateButton ? field.dateButton.button : field.combo ? field.combo.button : field;
+    shown.classList.add("invalid");
+    shown.after(h("span", { class: "field-error", role: "alert", text: fieldMessage(field) }));
+    first = first || shown;
+  }
+  if (first) first.focus();
+  return !first;
+}
+
+document.addEventListener("input", (event) => {
+  const field = event.target;
+  if (!field.classList || !field.classList.contains("invalid")) return;
+  field.classList.remove("invalid");
+  const shown = field.dateButton ? field.dateButton.button : field.combo ? field.combo.button : field;
+  shown.classList.remove("invalid");
+  const note = shown.nextElementSibling;
+  if (note && note.classList.contains("field-error")) note.remove();
+});
 
 // --- Settings ----------------------------------------------------------------
 
@@ -1891,9 +3066,28 @@ function savedTheme() {
   }
 }
 
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+
+// The theme on screen now: the one chosen, or the computer's.
+function shownTheme() {
+  return document.documentElement.dataset.theme || (systemDark.matches ? "dark" : "light");
+}
+
+function updateThemeToggle() {
+  const next = shownTheme() === "dark" ? "light" : "dark";
+  const button = $("#theme-toggle");
+  const label = t(next === "dark" ? "Switch to dark mode" : "Switch to light mode");
+  button.setAttribute("aria-label", label);
+  button.dataset.tip = label;
+  button.replaceChildren(icon(next === "dark" ? "moon" : "sun"));
+  const choice = $("#theme-choice").querySelector(`[value="${savedTheme()}"]`);
+  if (choice) choice.checked = true;
+}
+
 function applyTheme(theme) {
   if (theme === "auto") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
+  updateThemeToggle();
   try {
     if (theme === "auto") localStorage.removeItem("theme");
     else localStorage.setItem("theme", theme);
@@ -1905,22 +3099,23 @@ function applyTheme(theme) {
 function showSettings(settings) {
   const select = $("#search-language");
   select.replaceChildren(
-    h("option", { value: "", text: "Any language" }),
-    ...alphabetical(settings.languages).map((language) => h("option", { value: language, text: language })));
+    h("option", { value: "", text: t("Any language") }),
+    ...byLabel(settings.languages.map((value) => ({ value, label: tv(value) }))).map(({ value, label }) => h("option", { value, text: label })));
   select.value = settings.search_language;
   $("#spain-isbn").checked = settings.spain_isbn;
   $("#google-key").value = "";
   $("#google-key-status").textContent = settings.google_books_key_set
-    ? `Used in searches. Your key ending in …${settings.google_books_key_end} is saved. Paste a new one to replace it.`
-    : "Optional. Needs your own free key. Good for covers and for editions Open Library misses.";
+    ? t("Used in searches. Your key ending in …{end} is saved. Paste a new one to replace it.", { end: settings.google_books_key_end })
+    : t("Optional. Needs your own free key. Good for covers and for editions Open Library misses.");
   $("#google-key-remove").hidden = !settings.google_books_key_set;
   $("#settings-error").hidden = true;
 }
 
-async function loadSettings() {
-  $("#theme-choice").querySelector(`[value="${savedTheme()}"]`).checked = true;
+async function openSettings() {
+  updateThemeToggle();
   try {
     showSettings(await api("/api/settings"));
+    $("#settings-sheet").showModal();
   } catch (error) {
     toast(error.message);
   }
@@ -1941,22 +3136,29 @@ async function saveSettings(changes, message) {
 function saveGoogleKey() {
   const key = $("#google-key").value.trim();
   if (!key) {
-    $("#settings-error").textContent = "Paste a key first.";
+    $("#settings-error").textContent = t("Paste a key first.");
     $("#settings-error").hidden = false;
     return;
   }
-  saveSettings({ google_books_key: key }, "Google Books key saved. Searches will use it from now on.");
+  saveSettings({ google_books_key: key }, t("Google Books key saved. Searches will use it from now on."));
 }
 
-function removeGoogleKey() {
-  if (!confirm("Remove your Google Books key? Searches will stop using Google Books.")) return;
-  saveSettings({ google_books_key: "" }, "Google Books key removed.");
+async function removeGoogleKey() {
+  const confirmed = await askConfirm({
+    title: t("Remove your Google Books key?"),
+    message: t("Searches will stop using Google Books. You can paste a key again at any time."),
+    confirmLabel: t("Remove key"),
+    danger: true,
+  });
+  if (!confirmed) return;
+  saveSettings({ google_books_key: "" }, t("Google Books key removed."));
 }
 
 // --- Wiring ----------------------------------------------------------------
 
 function wire() {
-  window.addEventListener("hashchange", showView);
+  // A new page starts at the top. Refreshing the same page keeps its place.
+  window.addEventListener("hashchange", () => { window.scrollTo(0, 0); showView(); });
   $("#add-book").addEventListener("click", () => openBookDialog(null));
   $("#sync-kobo").addEventListener("click", openKoboDialog);
   $("#kobo-close").addEventListener("click", () => $("#kobo-dialog").close());
@@ -1983,7 +3185,6 @@ function wire() {
   form.elements.title.addEventListener("change", titleChanged);
   form.elements.author_nobel.addEventListener("change", (event) => { nobelState = event.target.checked; });
   $("#delete-book").addEventListener("click", deleteBook);
-  $("#add-widget").addEventListener("click", addWidget);
   $("#add-reading").addEventListener("click", () => { addReadingRow(); updateWarnings(); });
   $("#detect-saga").addEventListener("click", () => detectSaga(false));
   form.addEventListener("input", updateWarnings);
@@ -2003,8 +3204,26 @@ function wire() {
   });
 
   $("#theme-choice").addEventListener("change", (event) => applyTheme(event.target.value));
-  $("#search-language").addEventListener("change", (event) => saveSettings({ search_language: event.target.value }, "Search language saved."));
-  $("#spain-isbn").addEventListener("change", (event) => saveSettings({ spain_isbn: event.target.checked }, "Catalogs saved."));
+  $("#theme-toggle").addEventListener("click", () => applyTheme(shownTheme() === "dark" ? "light" : "dark"));
+  // The whole page is redrawn in the new language.
+  const switchLanguage = (language) => { if (language !== LANG) { saveLanguage(language); location.reload(); } };
+  $("#language-code").textContent = LANG === "es" ? "ES" : "EN";
+  const languageLabel = t(LANG === "es" ? "Switch to English" : "Switch to Spanish");
+  $("#language-toggle").setAttribute("aria-label", languageLabel);
+  $("#language-toggle").dataset.tip = languageLabel;
+  $("#language-toggle").addEventListener("click", () => switchLanguage(LANG === "es" ? "en" : "es"));
+  $("#language-choice").querySelector(`[value="${LANG}"]`).checked = true;
+  $("#language-choice").addEventListener("change", (event) => switchLanguage(event.target.value));
+  systemDark.addEventListener("change", updateThemeToggle);
+  $("#open-settings").addEventListener("click", openSettings);
+  $("#settings-close").addEventListener("click", () => $("#settings-sheet").close());
+  // A click on the dimmed area beside the settings sheet closes it. Forms keep
+  // their dialogs open, so a stray click doesn't lose what was typed.
+  document.querySelectorAll("dialog").forEach((dialog) => dialog.addEventListener("close", () => closeCombo()));
+  $("#settings-sheet").addEventListener("click", (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); });
+  $("#sagas-toggle-all").addEventListener("click", toggleAllSagas);
+  $("#search-language").addEventListener("change", (event) => saveSettings({ search_language: event.target.value }, t("Search language saved.")));
+  $("#spain-isbn").addEventListener("change", (event) => saveSettings({ spain_isbn: event.target.checked }, t("Catalogs saved.")));
   $("#google-key-save").addEventListener("click", saveGoogleKey);
   $("#google-key").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); saveGoogleKey(); } });
   $("#google-key-remove").addEventListener("click", removeGoogleKey);
@@ -2029,5 +3248,9 @@ function wire() {
   });
 }
 
+translatePage();
+fillIcons();
+enhanceSelects(document);
+updateThemeToggle();
 wire();
 refresh().catch((error) => toast(error.message));

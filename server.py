@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/world.json": ("world.json", "application/json; charset=utf-8"),
 }
@@ -80,6 +81,20 @@ def _saga_catalog(conn, query):
     return dict(store.save_saga_catalog(conn, name, found), cached=False)
 
 
+def _nobel_challenge(conn, query):
+    """The laureates for the Nobel challenge, kept for 30 days. A saved list beats none."""
+    saved = store.reference_list(conn, "nobel_literature")
+    if saved and not saved["stale"] and query.get("refresh") != "1":
+        return dict(saved, cached=True)
+    try:
+        laureates = catalog.nobel_literature()
+    except catalog.CatalogError:
+        if saved:
+            return dict(saved, cached=True)
+        raise
+    return dict(store.save_reference_list(conn, "nobel_literature", laureates), cached=False)
+
+
 def _kobo_preview(conn, query):
     try:
         return store.kobo_preview(conn, kobo.read_books())
@@ -125,12 +140,15 @@ GET_ROUTES = {
     "/api/compare/values": _compare_values,
     "/api/calendar": lambda conn, query: store.reading_calendar(conn, query.get("year", ""), _filters(query)),
     "/api/summary": lambda conn, query: store.summary(conn, _filters(query)),
+    "/api/groups": lambda conn, query: store.book_groups(conn, query.get("dimension"), _filters(query)),
+    "/api/people": lambda conn, query: store.people(conn, _filters(query)),
     "/api/lookup/search": _search,
     "/api/lookup/spain": _spain_details,
     "/api/settings": lambda conn, query: store.get_settings(conn),
     "/api/lookup/author": _author,
     "/api/lookup/saga": _saga,
     "/api/sagas/catalog": _saga_catalog,
+    "/api/challenges/nobel": _nobel_challenge,
     "/api/kobo/preview": _kobo_preview,
 }
 POST_ROUTES = {

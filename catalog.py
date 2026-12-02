@@ -553,6 +553,35 @@ def saga_of(title):
     return {"saga": None, "number": None}
 
 
+NOBEL_PRIZES_URL = "https://api.nobelprize.org/2.1/nobelPrizes"
+
+
+def nobel_literature():
+    """Every Nobel laureate in Literature, oldest first, from the Nobel Prize's own API.
+
+    Years without a prize are left out. A shared prize gives one entry per laureate.
+    """
+    payload = _get_json(NOBEL_PRIZES_URL, {"nobelPrizeCategory": "lit", "limit": 300, "sort": "asc"})
+    laureates = []
+    for prize in payload.get("nobelPrizes", []):
+        year = _year(prize.get("awardYear"))
+        if year is None:
+            continue
+        for person in sorted(prize.get("laureates", []), key=lambda item: str(item.get("sortOrder", ""))):
+            name = (person.get("knownName") or {}).get("en")
+            if not name:
+                continue
+            laureates.append({
+                "id": str(person.get("id", "")),
+                "year": year,
+                "name": name,
+                "full_name": (person.get("fullName") or {}).get("en") or name,
+            })
+    if not laureates:
+        raise CatalogError("The Nobel Prize list came back empty")
+    return laureates
+
+
 def _has_nobel(claims):
     for claim in claims:
         value = claim.get("mainsnak", {}).get("datavalue", {}).get("value", {})

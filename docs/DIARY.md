@@ -6,12 +6,13 @@ Updated with the `diary` skill (`/diary`). New sessions load "Pick up here" and 
 
 _Last updated: 2026-12-02, branch `develop`._
 
-- **Next step:** ask the user how the new look and the searches feel. They already use it on the real library (production server, port 8000). Release to `main` only when asked.
-- Committed on `develop`, not pushed: the reading-room style, Settings and catalogs (schema 11), and stricter key protection in the privacy check. All 233 tests pass. `main` matches GitHub at `6f45362`.
+- **Next step:** have the user try the new dashboard, the language button and the Nobel mark (restart the server and reload). The real library is at schema 12; the next start upgrades it to 15: the final dashboard layout and the table for the challenges' lists (backup `data/books.db.v12.bak` first). Also show the new Challenges page. Then ask whether to commit. Release to `main` only when asked.
+- Committed on `develop`, not pushed: Settings and catalogs (schema 11) and key protection (`913a712`). Uncommitted: the redesign in `static/` only, no server changes. All 233 tests pass. `main` matches GitHub at `6f45362`.
 - The real library is now at schema 11 (backups up to `data/books.db.v10.bak`). `data/dev.db` is still at schema 6 and upgrades on its next `--dev` start. Nothing backs the library up before a bulk delete. Restart any server after a Python change.
 - The user saved their Google Books key in the real library on 2026-12-02 (search language Spanish, Spain's agency on). One test search with it returned 10 results with pages, so the key works. It is stored as plain text in `data/books.db` (ignored by git). Never print it.
 - Spain's ISBN agency is read from its public web pages (no API), with a session cookie. If searches from it stop finding anything, its page layout probably changed: see `parse_spain_results` in `catalog.py`.
 - **The GitHub repo is public.** Never push without explicit approval for that specific push, and run the `audit` skill first. No Claude attribution in commits or pull requests.
+- Headless screenshots freeze entry animations, so open dialogs and lists look faded. Add `--force-prefers-reduced-motion` to see them as they really are.
 - Charts must be checked in a browser: headless Google Chrome (`--screenshot`, with `--blink-settings=preferredColorScheme=0` for dark) against a throwaway server and database. To script clicks, serve a test page from the same origin through a small proxy in the scratchpad. Run the dataviz validator with `python3`.
 
 ## Pending
@@ -30,6 +31,16 @@ _Last updated: 2026-12-02, branch `develop`._
 - [ ] Merges made with GitHub's web button take the GitHub profile name as author, which matches `.private-patterns`. Release by merging locally (`git merge --no-ff develop` on `main`), as on 2026-12-01.
 
 ## Decisions
+
+- The interface is in English or Spanish, chosen with the EN/ES button or in Settings and saved in the browser. Code, data and server stay in English: `static/i18n.js` translates sentences (`t()`) and stored values (`tv()`), with the user's genre names (Costumbrismo, Intriga, Divulgación, Historia, Cuentos). Country names stay as Wikidata gives them, in English.
+- Dashboard as the user asked on 2026-12-02, fixed (schema 13 sets it, `DASHBOARD_LAYOUT`): charts can't be added, moved, edited or removed; each card only offers its table view. Filters sit beside the page title and the totals are one compact strip. Layout on six columns: the daily tracker in a tall column on the left (hidden with Any year, the rest closes up); genre piles; language and format donuts; length piles in 100-page steps; decades as columns of squares, one per book; years as a grid with a row per century and a column per year, darker with more books (future years not drawn); people who gave or recommended books; the world map. The tracker is squared paper with warm tones from the page's palette taking turns per reading, a bold outline around each reading and fine lines between its days. Books are drawn square-cornered and flat: no circles or rounded slabs. Readings only show with Any year. New totals: Nobel authors (distinct) and average days to read a book (start and finish both counted).
+- Charts that draw each book color it by format, always with a legend: Paper brick (`#a8452f` light, `#d6775c` dark), Ebook ink blue (`#2d679c`, `#5f93d6`), Audiobook green. The user asked for a red and blue that suit the page. They pass the validator only with secondary encoding (CVD 6–8). An olive green was tried and failed against the brick.
+- Challenges page (`#challenges`). First challenge: a book by every Nobel laureate in Literature, as a sticker album, one slot per laureate in year order with year and name; a read book by that author sticks its cover (or a drawn cover with the title), a pending or reading one is marked in the slot. The list comes from the Nobel Prize's own API (api.nobelprize.org, no key), kept 30 days in `reference_lists` (schema 15). Authors match by name ignoring accents and middle names.
+
+- Every `<select>` becomes a searchable dropdown (`enhanceSelect` in `static/app.js`), at the user's request. The real select stays hidden as the source of truth, so forms, `select.value = …` and change events work as before, and selects added later are enhanced automatically. Write new dropdowns as plain `<select>`.
+- Nothing native from the browser, at the user's request (2026-12-02): no `confirm()`, `alert()` or `prompt()` (use `askConfirm()`), no validation bubbles (forms are `novalidate`, `validateForm()` writes messages under fields), no `title` tooltips (use `data-tip`), no `<datalist>` (use `data-suggest`), no native date picker (`type="date"` inputs get the page's own calendar), and checkboxes and radios are drawn by CSS.
+- Each book has its own page at `#book/<id>`, laid out as one card that fits on a laptop screen without scrolling, as the user asked: status, Edit and Delete at the top right, the book and its details on the left, readings and notes in a side column. Clicking a book in the library or on the Sagas page opens it.
+- The dashboard is the home page, and Settings is a sheet opened from the gear in the top bar, not a page. UI text uses the system sans; serif is only for titles and figures.
 
 - Saved API keys can never be committed: `scripts/check_private.py` reads the keys in `data/*.db` `settings` and blocks their exact value in any file, binary ones included, and the allow marker doesn't apply to them. It also blocks any SQLite file by its content and `*.bak` backups by name. Asked by the user on 2026-12-02. The rule is written in `CLAUDE.md` under Privacy.
 
@@ -64,6 +75,45 @@ _Last updated: 2026-12-02, branch `develop`._
 - `author_nobel` is unknown (NULL) until the author is looked up, which is different from 0 (no prize). Any Nobel counts, not only Literature, and the user can correct the checkbox.
 
 ## Log
+
+### 2026-12-02: Warmer red and blue, and the Nobel challenge
+
+- New format colors, validated in both modes; the ebook blue is also the language and Reading color.
+- At the user's request, the album was made more compact: 12 stickers to a row at 1300px instead of 8, with a smaller head. Checked in headless Chrome.
+- Challenges page with the Nobel sticker album: `catalog.nobel_literature`, `/api/challenges/nobel`, `store.reference_list` and `save_reference_list`, schema 15. Tabs for All, Already read and Missing, a progress bar, and a Refresh link.
+- Verified: tests (Nobel parsing with made-up laureates, the saved list going stale), a real fetch (123 laureates, 1901 to 2026, shared prizes as separate slots), every sentence translated, and headless Chrome in light and dark with made-up books by real laureates: read with and without a cover, pending and reading. Not committed.
+
+### 2026-12-02: Dashboard, third round
+
+- At the user's request: decades and years are separate charts again (schema 14 adds `heat` for years); decade labels no longer overlap; tracker tones taken from the page's palette; book units square-cornered and flat.
+- Found with a made-up library shaped like the real one (167 books, 1856 to 2026, only counts read from the real library): genre names broke mid-word with 18 genres, so names slant under narrow piles; slanted names had widened their columns and piles overlapped, fixed by taking them out of the column's width; the tracker left an empty column with Any year, now hidden; the Spanish total label is "Días por libro" so it fits.
+- Verified: tests, every `t()` sentence has its Spanish line, and headless Chrome screenshots in English and Spanish, light and dark, with a year and with Any year. Not committed.
+
+### 2026-12-02: Dashboard, second round
+
+- At the user's request: tracker redrawn as squared paper (SVG, 21px squares, six soft tones validated by eye in both themes, bold outline per reading, dashed while still reading), smaller totals, filters in the head, no chart editing (editor, Add chart, move and remove gone; Country/Continent on the map is now a view only), language donut without numbers in its legend, format as a donut, decades and years merged into one drill-down chart, and charts sharing rows.
+- Schema 13 replaces the charts again with the final layout (also for libraries that reached 12).
+- Verified: tests, and headless Chrome in English and Spanish, light and dark: screenshots, the decade drill-down and back, and no edit controls. Not committed.
+
+### 2026-12-02: New dashboard, Spanish and the Nobel mark
+
+- New chart types (`stack`, `shelf`, `dots`, `donut`, `split`, `people`; `calendar` is now the daily tracker of the image the user shared). `/api/groups` and `/api/people`, `store.book_groups` and `store.people`; `summary` adds `nobel_authors` and `avg_days`. "Times read" is now "Readings". Schema 12 replaces the charts with the new layout.
+- Language button (EN/ES) in the top bar and in Settings; the whole page and its messages translated. A Nobel winner's book page shows a "Nobel Prize" mark next to the author.
+- Verified: 244 tests (11 new in `tests/test_dashboard_layout.py`), palette validator for format and language colors in both modes, a check that every `t()` sentence has its Spanish line, and headless Chrome with made-up books in English and Spanish, light and dark, any year and 2026, with no script errors. Not committed.
+
+### 2026-12-02: Book pages, and nothing native from the browser
+
+- Reworked the page at the user's request, because it felt too spread out: one compact card, actions top right (status, Edit, a delete icon), details in a grid under the title, readings as a small timeline beside them, stars that fill partly (4.5 shows four and a half). Checked at 1280×800 in light and dark: it fits without scrolling.
+
+- Each book has a page (`#book/<id>`): cover, saga, title, author, status, stars, Edit, a status dropdown and Delete (with the in-page confirmation), the quote, details, every reading with its days, and notes. The library and Sagas link to it.
+- Replaced the browser's remaining own UI: validation bubbles, tooltips, datalist suggestions and the date picker, plus custom checkboxes and radios. Calendar: month and year arrows, typing a date, Today and Clear, min and max respected, arrow keys between days, Escape closes only the calendar.
+- Verified in headless Chrome with made-up books: a scripted run (page contents, Edit, field messages for an empty title and a rating of 7, the calendar refusing an invalid typed date and picking a valid one, suggestions filtering, saving with a toast, delete asking in-page, a data-tip tooltip, the batch dialog asking for a status) with `confirm`, `alert` and `prompt` stubbed and never called. Screenshots of the page and calendar checked by eye. 233 tests pass. Not committed.
+
+### 2026-12-02: Professional redesign
+
+- At the user's request: the dashboard is the home page and "Book Tracker" links to it; dropdowns have a search box (keyboard: arrows, Enter, Escape closes only the list); deleting books, removing a chart or a key asks inside the page; sagas start collapsed, with Expand all; a sun/moon button in the top bar switches the theme; a gear opens Settings as a side sheet.
+- Overall polish so it looks like a product: drawn icons (no icon library), page headers, a sticky top bar, filter bar, segmented tabs, a single list for the library, icon actions on chart cards, consistent controls, shadows and dialogs, centered toasts. Chart colors unchanged.
+- Verified in headless Chrome against a throwaway database of made-up books: screenshots of every view in light and dark, and a scripted run checking the dropdown filter and keyboard, value sync, Escape inside a dialog, the theme button, the settings sheet, the delete confirmation (cancel keeps the books), saga collapse and the chart editor's dropdowns. 233 tests pass. Not committed.
 
 ### 2026-12-02: Google Books key in use, and key protection
 

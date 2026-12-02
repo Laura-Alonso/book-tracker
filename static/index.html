@@ -10,19 +10,36 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>Book Tracker</h1>
-    <nav>
-      <a href="#library" data-view="library">Library</a>
-      <a href="#dashboard" data-view="dashboard">Dashboard</a>
-      <a href="#sagas" data-view="sagas">Sagas</a>
-      <a href="#settings" data-view="settings">Settings</a>
-    </nav>
-    <button id="add-book" class="primary">Add book</button>
-    <button id="sync-kobo">Sync Kobo</button>
+    <div class="topbar-inner">
+      <a class="brand" href="#dashboard" aria-label="Book Tracker, go to the dashboard">
+        <span class="brand-mark" data-icon="book"></span>
+        <span class="brand-name">Book Tracker</span>
+      </a>
+      <nav class="main-nav" aria-label="Sections">
+        <a href="#dashboard" data-view="dashboard">Dashboard</a>
+        <a href="#library" data-view="library">Library</a>
+        <a href="#sagas" data-view="sagas">Sagas</a>
+        <a href="#challenges" data-view="challenges">Challenges</a>
+      </nav>
+      <div class="topbar-actions">
+        <button id="sync-kobo" class="secondary"><span data-icon="sync"></span><span class="label">Sync Kobo</span></button>
+        <button id="add-book" class="primary"><span data-icon="plus"></span><span class="label">Add book</span></button>
+        <span class="divider" aria-hidden="true"></span>
+        <button id="language-toggle" class="icon-button language-toggle" type="button" aria-label="Language" data-tip="Language"><span id="language-code">EN</span></button>
+        <button id="theme-toggle" class="icon-button" type="button" aria-label="Switch to dark mode" data-tip="Switch to dark mode"><span data-icon="moon"></span></button>
+        <button id="open-settings" class="icon-button" type="button" aria-label="Settings" data-tip="Settings"><span data-icon="gear"></span></button>
+      </div>
+    </div>
   </header>
 
   <main>
     <section id="library" hidden>
+      <header class="page-head">
+        <div>
+          <h2>Library</h2>
+          <p class="muted">Every book you have read, are reading or want to read.</p>
+        </div>
+      </header>
       <div class="toolbar">
         <div id="status-tabs" class="tabs" role="group" aria-label="Filter by status"></div>
         <input id="lib-query" type="search" placeholder="Filter by title, author or saga" aria-label="Filter by title, author or saga">
@@ -40,8 +57,8 @@
       </div>
       <div id="selection-bar" class="selection-bar" role="region" aria-label="Selected books" hidden>
         <span id="selection-count" role="status"></span>
-        <button type="button" id="batch-status">Change status</button>
-        <button type="button" id="batch-delete" class="danger">Delete</button>
+        <button type="button" id="batch-status" class="secondary">Change status</button>
+        <button type="button" id="batch-delete" class="secondary danger"><span data-icon="trash"></span>Delete</button>
         <button type="button" id="batch-clear" class="ghost push-right">Clear selection</button>
       </div>
       <ul id="book-list" class="book-list"></ul>
@@ -49,41 +66,79 @@
     </section>
 
     <section id="dashboard" hidden>
-      <div class="toolbar">
-        <label>Finished in <select id="f-year"></select></label>
-        <label>Status <select id="f-status"></select></label>
-        <label>Type <select id="f-category"></select></label>
-        <label>Genre <select id="f-genre"></select></label>
-        <label>Country <select id="f-country"></select></label>
-        <button id="add-widget" class="push-right">Add chart</button>
-      </div>
+      <header class="page-head dashboard-head">
+        <div>
+          <h2>Dashboard</h2>
+          <p class="muted">Your reading at a glance.</p>
+        </div>
+        <div class="filters" role="group" aria-label="Filters">
+          <label>Finished in <select id="f-year"></select></label>
+          <label>Status <select id="f-status"></select></label>
+          <label>Type <select id="f-category"></select></label>
+          <label>Genre <select id="f-genre"></select></label>
+          <label>Country <select id="f-country"></select></label>
+        </div>
+      </header>
       <div id="kpis" class="kpis"></div>
       <div id="widgets" class="widgets"></div>
     </section>
 
+    <section id="challenges" hidden>
+      <header class="page-head">
+        <div>
+          <h2>Challenges</h2>
+          <p class="muted">Personal goals to read further.</p>
+        </div>
+      </header>
+      <div id="challenge-list"></div>
+    </section>
+
+    <section id="book" hidden>
+      <div id="book-page"></div>
+    </section>
+
     <section id="sagas" hidden>
-      <p id="sagas-summary" class="muted"></p>
+      <header class="page-head">
+        <div>
+          <h2>Sagas</h2>
+          <p id="sagas-summary" class="muted"></p>
+        </div>
+        <button id="sagas-toggle-all" class="secondary" type="button" hidden>Expand all</button>
+      </header>
       <div id="saga-list" class="sagas"></div>
       <div id="sagas-empty" class="empty" hidden>No sagas yet. Open a book and fill in its saga, or press Detect saga, and it will appear here.</div>
     </section>
 
-    <section id="settings" hidden>
+  </main>
+
+  <dialog id="settings-sheet" class="sheet" aria-labelledby="settings-title">
+    <div class="dialog-head">
+      <h2 id="settings-title">Settings</h2>
+      <button type="button" id="settings-close" class="icon-button" aria-label="Close" data-tip="Close"><span data-icon="close"></span></button>
+    </div>
+    <div class="sheet-body">
       <div class="settings">
-        <article class="card">
-          <h2>Look</h2>
+        <section class="settings-group">
+          <h3>Appearance</h3>
           <fieldset class="choice-row" id="theme-choice">
             <legend>Theme</legend>
             <label><input type="radio" name="theme" value="auto"> Same as this computer</label>
             <label><input type="radio" name="theme" value="dark"> Dark</label>
             <label><input type="radio" name="theme" value="light"> Light</label>
           </fieldset>
-          <p class="muted hint">Saved in this browser only.</p>
-        </article>
+          <p class="muted hint">Saved in this browser only. The sun and moon button in the top bar switches it too.</p>
+          <fieldset class="choice-row" id="language-choice">
+            <legend>Language</legend>
+            <label><input type="radio" name="language" value="en"> English</label>
+            <label><input type="radio" name="language" value="es"> Español</label>
+          </fieldset>
+          <p class="muted hint">Saved in this browser only. The language button in the top bar switches it too.</p>
+        </section>
 
-        <article class="card">
-          <h2>Book catalogs</h2>
+        <section class="settings-group">
+          <h3>Book catalogs</h3>
           <p class="muted hint">Where Search looks for a book's details. Fewer catalogs means fewer requests and faster answers.</p>
-          <form id="catalog-settings" class="settings-form">
+          <form id="catalog-settings" class="settings-form" novalidate>
             <label>Search language
               <select name="search_language" id="search-language"></select>
             </label>
@@ -105,45 +160,71 @@
               <span class="muted" id="google-key-status" role="status"></span>
               <div class="key-row">
                 <input type="password" id="google-key" autocomplete="off" spellcheck="false" placeholder="Paste your API key" aria-label="Google Books API key">
-                <button type="button" id="google-key-save">Save key</button>
-                <button type="button" id="google-key-remove" class="danger" hidden>Remove</button>
+                <button type="button" id="google-key-save" class="primary">Save key</button>
+                <button type="button" id="google-key-remove" class="secondary danger" hidden>Remove</button>
               </div>
             </div>
             <p id="settings-error" class="error" role="alert" hidden></p>
           </form>
-        </article>
+        </section>
       </div>
+    </div>
       <div id="google-help" popover class="help-popover">
-        <h3>Getting a free Google Books key</h3>
-        <ol>
-          <li>Open the <a href="https://console.cloud.google.com/apis/library/books.googleapis.com" target="_blank" rel="noopener noreferrer">Books API page in Google Cloud</a> and sign in with any Google account.</li>
-          <li>If it asks, create a project. Any name works, like “Book Tracker”.</li>
-          <li>Press <strong>Enable</strong>.</li>
-          <li>Go to <strong>APIs &amp; Services → Credentials</strong>, then <strong>Create credentials → API key</strong>.</li>
-          <li>Recommended: edit the key, and under <strong>API restrictions</strong> choose <strong>Restrict key → Books API</strong>, so it can't be used for anything else.</li>
-          <li>Copy the key and paste it here.</li>
-        </ol>
-        <p class="muted">It's free, with about 1,000 searches a day, and no card is needed. The key is your own: it stays in your library on this computer, is never shown again in full, and never goes into the project's code.</p>
-        <button type="button" popovertarget="google-help" popovertargetaction="hide">Close</button>
+        <div lang="en" class="only-en">
+          <h3>Getting a free Google Books key</h3>
+          <ol>
+            <li>Open the <a href="https://console.cloud.google.com/apis/library/books.googleapis.com" target="_blank" rel="noopener noreferrer">Books API page in Google Cloud</a> and sign in with any Google account.</li>
+            <li>If it asks, create a project. Any name works, like “Book Tracker”.</li>
+            <li>Press <strong>Enable</strong>.</li>
+            <li>Go to <strong>APIs &amp; Services → Credentials</strong>, then <strong>Create credentials → API key</strong>.</li>
+            <li>Recommended: edit the key, and under <strong>API restrictions</strong> choose <strong>Restrict key → Books API</strong>, so it can't be used for anything else.</li>
+            <li>Copy the key and paste it here.</li>
+          </ol>
+          <p class="muted">It's free, with about 1,000 searches a day, and no card is needed. The key is your own: it stays in your library on this computer, is never shown again in full, and never goes into the project's code.</p>
+        </div>
+        <div lang="es" class="only-es">
+          <h3>Cómo conseguir una clave gratuita de Google Books</h3>
+          <ol>
+            <li>Abre la <a href="https://console.cloud.google.com/apis/library/books.googleapis.com" target="_blank" rel="noopener noreferrer">página de la Books API en Google Cloud</a> e inicia sesión con cualquier cuenta de Google.</li>
+            <li>Si te lo pide, crea un proyecto. Vale cualquier nombre, como “Book Tracker”.</li>
+            <li>Pulsa <strong>Habilitar</strong>.</li>
+            <li>Ve a <strong>APIs y servicios → Credenciales</strong> y luego <strong>Crear credenciales → Clave de API</strong>.</li>
+            <li>Recomendado: edita la clave y, en <strong>Restricciones de API</strong>, elige <strong>Restringir clave → Books API</strong>, para que no sirva para nada más.</li>
+            <li>Copia la clave y pégala aquí.</li>
+          </ol>
+          <p class="muted">Es gratis, con unas 1.000 búsquedas al día, y no hace falta tarjeta. La clave es tuya: se queda en tu biblioteca en este ordenador, nunca vuelve a mostrarse entera y nunca entra en el código del proyecto.</p>
+        </div>
+        <button type="button" class="secondary" popovertarget="google-help" popovertargetaction="hide">Close</button>
       </div>
-    </section>
-  </main>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-message"></p>
+      <ul id="confirm-list" hidden></ul>
+      <div class="form-actions">
+        <button value="cancel" class="secondary push-right" id="confirm-cancel">Cancel</button>
+        <button value="ok" id="confirm-ok" class="primary">OK</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="book-dialog">
     <div class="dialog-head">
       <h2 id="dialog-title">Add book</h2>
-      <button id="dialog-close" class="ghost" aria-label="Close">✕</button>
+      <button id="dialog-close" class="icon-button" aria-label="Close" data-tip="Close"><span data-icon="close"></span></button>
     </div>
 
-    <form id="lookup-form" class="lookup">
+    <form id="lookup-form" class="lookup" novalidate>
       <input id="lookup-q" type="search" placeholder="Search by title, author or ISBN" aria-label="Search the catalog">
-      <button type="submit">Search</button>
+      <button type="submit" class="secondary"><span data-icon="search"></span>Search</button>
     </form>
     <p id="lookup-status" class="muted" role="status"></p>
     <ul id="lookup-results" class="lookup-results"></ul>
 
-    <form id="book-form" class="book-form" method="dialog">
-      <label class="wide">Title <input name="title" placeholder=" " required></label>
+    <form id="book-form" class="book-form" method="dialog" novalidate>
+      <label class="wide">Title <input name="title" placeholder=" " required autocomplete="off"></label>
       <label>Author <input name="author" placeholder=" "></label>
       <label>Status
         <select name="status">
@@ -165,12 +246,12 @@
       <label>Genre <select name="genre"></select></label>
       <label>Language <select name="language"></select></label>
       <div class="wide saga-fields">
-        <label>Saga <input name="saga" list="saga-options"></label>
+        <label>Saga <input name="saga" data-suggest="sagas" autocomplete="off"></label>
         <label>Number in saga <input name="saga_number" type="number" min="0" max="1000" step="1"></label>
         <button type="button" id="detect-saga">Detect saga</button>
       </div>
       <p id="saga-status" class="muted wide saga-status-line" role="status"></p>
-      <label>Author's country <input name="country" list="country-options" placeholder=" "></label>
+      <label>Author's country <input name="country" data-suggest="countries" autocomplete="off" placeholder=" "></label>
       <label class="check"><input name="author_nobel" type="checkbox"> Author won a Nobel Prize</label>
       <label>Publication year <input name="pub_year" type="number" min="0" placeholder=" "></label>
       <label>Rating (1 to 5, like 4.2) <input name="rating" type="number" min="1" max="5" step="0.1" placeholder=" "></label>
@@ -183,7 +264,7 @@
         </select>
       </label>
       <div class="origin-detail">
-        <label>Who or where it came from <input name="origin_detail" list="origin-options" placeholder=" "></label>
+        <label>Who or where it came from <input name="origin_detail" data-suggest="origin_details" autocomplete="off" placeholder=" "></label>
         <label class="check"><input id="no-origin-detail" type="checkbox"> None</label>
       </div>
       <div class="wide readings">
@@ -199,20 +280,16 @@
       <div id="form-warnings" class="form-warnings wide" role="status" hidden></div>
       <p id="form-error" class="error wide" role="alert" hidden></p>
       <div class="form-actions wide">
-        <button type="button" id="delete-book" class="danger" hidden>Delete</button>
+        <button type="button" id="delete-book" class="secondary danger" hidden><span data-icon="trash"></span>Delete</button>
         <button type="submit" class="primary push-right">Save</button>
       </div>
     </form>
-    <datalist id="country-options"></datalist>
-    <datalist id="saga-options"></datalist>
-    <datalist id="place-options"></datalist>
-    <datalist id="origin-options"></datalist>
   </dialog>
 
   <dialog id="kobo-dialog">
     <div class="dialog-head">
       <h2>Sync Kobo</h2>
-      <button id="kobo-close" class="ghost" aria-label="Close">✕</button>
+      <button id="kobo-close" class="icon-button" aria-label="Close" data-tip="Close"><span data-icon="close"></span></button>
     </div>
     <p id="kobo-summary" class="muted" role="status"></p>
     <div id="kobo-sections"></div>
@@ -227,9 +304,9 @@
   <dialog id="batch-dialog">
     <div class="dialog-head">
       <h2 id="batch-title">Change status</h2>
-      <button type="button" id="batch-close" class="ghost" aria-label="Close">✕</button>
+      <button type="button" id="batch-close" class="icon-button" aria-label="Close" data-tip="Close"><span data-icon="close"></span></button>
     </div>
-    <form id="batch-form" class="batch-form">
+    <form id="batch-form" class="batch-form" novalidate>
       <fieldset>
         <legend>New status</legend>
         <!-- Alphabetical, as the user asked. -->
@@ -251,7 +328,9 @@
   </dialog>
 
   <div id="tip" class="tip" hidden></div>
+  <div id="hint" class="hint-tip" role="tooltip" hidden></div>
   <div id="toast" class="toast" role="alert" hidden></div>
+  <script src="/i18n.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

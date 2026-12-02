@@ -28,7 +28,7 @@ NO_ORIGIN = "none"
 ORIGINS = ("gift", "recommendation", NO_ORIGIN)
 FORMATS = ("Paper", "Ebook", "Audiobook")
 MAX_READINGS = 100
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 15
 SAGA_CATALOG_DAYS = 30
 
 BOOK_COLUMNS = (
@@ -216,6 +216,45 @@ PRAGMA user_version = 11;
 COMMIT;
 """
 
+# Lists fetched from outside and kept for a while, like every Nobel laureate
+# in Literature for the reading challenges. key names the list.
+MIGRATE_14_TO_15 = """
+BEGIN;
+CREATE TABLE IF NOT EXISTS reference_lists (
+    key        TEXT PRIMARY KEY,
+    data       TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+PRAGMA user_version = 15;
+COMMIT;
+"""
+
+# The dashboard the user asked for on 2026-12-02, fixed: charts can't be
+# added, moved or edited. Versions 12 to 14 put these in place. Each is
+# (kind, dimension, metric).
+DASHBOARD_LAYOUT = (
+    ("calendar", "finish_month", "books"),
+    ("stack", "genre", "books"),
+    ("donut", "language", "books"),
+    ("donut", "format", "reads"),
+    ("stack", "length", "books"),
+    ("dots", "pub_decade", "books"),
+    ("people", "origin_detail", "books"),
+    ("heat", "pub_year", "books"),
+    ("chart", "country", "books"),
+)
+
+
+def _apply_layout(conn, version):
+    with conn:
+        conn.execute("DELETE FROM widgets")
+        conn.executemany(
+            "INSERT INTO widgets (kind, dimension, metric, options, position) VALUES (?, ?, ?, '{}', ?)",
+            [(kind, dimension, metric, position) for position, (kind, dimension, metric) in enumerate(DASHBOARD_LAYOUT)],
+        )
+        conn.execute("PRAGMA user_version = {:d}".format(version))
+
+# Charts of version 2, which new databases start from before upgrading.
 DEFAULT_WIDGETS = (
     ("finish_month", "pages"),
     ("finish_year", "books"),
@@ -262,8 +301,8 @@ def _length_label(key):
     if key >= 800:
         return "800+ pages"
     if key == 0:
-        return "Under 200 pages"
-    return "{}–{} pages".format(key, key + 199)
+        return "Under 100 pages"
+    return "{}–{} pages".format(key, key + 99)
 
 
 def _capitalized(key):
@@ -307,7 +346,7 @@ DIMENSIONS = {
         "ordered", 1, str,
     ),
     "length": Dimension(
-        "Book length", "MIN((pages / 200) * 200, 800)", "ordered", 200,
+        "Book length", "MIN((pages / 100) * 100, 800)", "ordered", 100,
         _length_label,
     ),
     "rating": Dimension("Rating", "CAST(rating AS INTEGER)", "ordered", 1, _rating_label),
@@ -318,7 +357,7 @@ DIMENSIONS = {
 # was read.
 METRICS = {
     "books": Metric("Books", "COUNT(*)", None, True),
-    "reads": Metric("Times read", "SUM(reads)", None, True),
+    "reads": Metric("Readings", "SUM(reads)", None, True),
     "pages": Metric("Pages", "SUM(pages * MAX(reads, 1))", "pages", True),
     "avg_pages": Metric("Average length", "ROUND(AVG(pages))", "pages", False),
     "avg_rating": Metric("Average rating", "ROUND(AVG(rating), 1)", "rating", False),
@@ -413,6 +452,13 @@ def init_db(conn):
         version = 10
     if version == 10:
         conn.executescript(MIGRATE_10_TO_11)
+        version = 11
+    if version in (11, 12, 13):
+        # Versions 12 and 13 had drafts of the layout. All get the current one.
+        _apply_layout(conn, 14)
+        version = 14
+    if version == 14:
+        conn.executescript(MIGRATE_14_TO_15)
 
 
 def backup_if_upgrading(path):
@@ -913,6 +959,30 @@ def saga_catalog(conn, name):
                 stale=fetched < date.today() - timedelta(days=SAGA_CATALOG_DAYS))
 
 
+REFERENCE_DAYS = 30
+
+
+def reference_list(conn, key):
+    """A saved list and when it was fetched, or None. stale is True after REFERENCE_DAYS."""
+    row = conn.execute("SELECT data, fetched_at FROM reference_lists WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return None
+    fetched = date.fromisoformat(row["fetched_at"])
+    return {"items": json.loads(row["data"]), "fetched_at": row["fetched_at"],
+            "stale": date.today() - fetched > timedelta(days=REFERENCE_DAYS)}
+
+
+def save_reference_list(conn, key, items):
+    today = date.today().isoformat()
+    with conn:
+        conn.execute(
+            "INSERT INTO reference_lists (key, data, fetched_at) VALUES (?, ?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at",
+            (key, json.dumps(items), today),
+        )
+    return {"items": items, "fetched_at": today, "stale": False}
+
+
 def save_saga_catalog(conn, name, data):
     fetched = date.today().isoformat()
     conn.execute(
@@ -925,7 +995,16 @@ def save_saga_catalog(conn, name, data):
 
 # --- Widgets --------------------------------------------------------------
 
-WIDGET_KINDS = ("chart", "years", "values", "calendar")
+WIDGET_KINDS = ("chart", "years", "values", "calendar", "stack", "donut", "split", "shelf", "dots", "people", "heat")
+# Which breakdowns each drawing can show. Missing kinds take any breakdown.
+KIND_DIMENSIONS = {
+    "stack": ("category", "ordered"),
+    "donut": ("category",),
+    "split": ("category",),
+    "shelf": ("ordered",),
+    "dots": ("ordered",),
+    "heat": ("ordered",),
+}
 COMPARABLE_KINDS = ("category", "map")
 
 
@@ -956,6 +1035,10 @@ def _check_widget(data):
         raise ValidationError("Unknown dimension: {}".format(dimension))
     if metric not in METRICS:
         raise ValidationError("Unknown metric: {}".format(metric))
+    if kind in KIND_DIMENSIONS and DIMENSIONS[dimension].kind not in KIND_DIMENSIONS[kind]:
+        raise ValidationError("That chart can't show this breakdown")
+    if kind == "people":
+        dimension = "origin_detail"
     options = data.get("options") or {}
     if not isinstance(options, dict):
         raise ValidationError("Chart options must be an object")
@@ -1120,16 +1203,23 @@ def summary(conn, filters, extra=None):
         SLICE + """
         SELECT COUNT(*) AS books, COALESCE(SUM(reads), 0) AS reads,
                COALESCE(SUM(pages * MAX(reads, 1)), 0) AS pages,
-               ROUND(AVG(pages)) AS avg_pages, ROUND(AVG(rating), 1) AS avg_rating
+               ROUND(AVG(pages)) AS avg_pages, ROUND(AVG(rating), 1) AS avg_rating,
+               COUNT(DISTINCT CASE WHEN nobel = 1 THEN author END) AS nobel_authors
         FROM (
             SELECT id, MAX(pages) AS pages, MAX(rating) AS rating,
-                   COUNT(finished_on) AS reads
+                   COUNT(finished_on) AS reads, MAX(author) AS author, MAX(author_nobel) AS nobel
             FROM slice WHERE """ + where + """ GROUP BY id
         )
         """,
         params,
     ).fetchone()
-    return dict(row)
+    # Days from start to finish, both counted, over finished readings with a start date.
+    days = conn.execute(
+        SLICE + "SELECT ROUND(AVG(julianday(finished_on) - julianday(started_on) + 1)) FROM slice"
+        " WHERE started_on IS NOT NULL AND finished_on IS NOT NULL AND " + where,
+        params,
+    ).fetchone()[0]
+    return dict(row, avg_days=days)
 
 
 CALENDAR_FILTERS = ("category", "genre", "country")
@@ -1148,7 +1238,7 @@ def reading_calendar(conn, year, filters):
     where, params = _filter_clause({key: filters[key] for key in CALENDAR_FILTERS if filters.get(key)})
     rows = conn.execute(
         """
-        SELECT b.id AS book_id, b.title, b.author, r.id AS reading_id, r.started_on, r.finished_on
+        SELECT b.id AS book_id, b.title, b.author, r.id AS reading_id, r.started_on, r.finished_on, r.format
         FROM books b JOIN readings r ON r.book_id = b.id
         WHERE r.started_on IS NOT NULL AND r.started_on <= ?
           AND (r.finished_on >= ? OR (r.finished_on IS NULL AND b.status = 'reading'))
@@ -1162,6 +1252,7 @@ def reading_calendar(conn, year, filters):
         "book_id": row["book_id"], "reading_id": row["reading_id"], "title": row["title"],
         "author": row["author"], "start": row["started_on"],
         "end": row["finished_on"] or today, "ongoing": row["finished_on"] is None,
+        "format": row["format"],
     } for row in rows]
     without_start = conn.execute(
         "SELECT COUNT(*) FROM books b JOIN readings r ON r.book_id = b.id"
@@ -1169,6 +1260,63 @@ def reading_calendar(conn, year, filters):
         [first, last] + params,
     ).fetchone()[0]
     return {"kind": "calendar", "year": year, "readings": readings, "without_start": without_start}
+
+
+def book_groups(conn, dimension, filters):
+    """The filtered books in each group of a breakdown, for charts that draw each book.
+
+    A book appears once per group. Its format is the one of its latest finished
+    reading. Ordered breakdowns include empty groups, so gaps show.
+    """
+    if dimension not in DIMENSIONS:
+        raise ValidationError("Unknown dimension: {}".format(dimension))
+    dim = DIMENSIONS[dimension]
+    where, params = _filter_clause(filters)
+    total = conn.execute(SLICE + "SELECT COUNT(DISTINCT id) FROM slice WHERE " + where, params).fetchone()[0]
+    # dim.sql comes from the fixed table above, never from the request.
+    where += " AND ({}) IS NOT NULL".format(dim.sql)
+    rows = conn.execute(SLICE + """
+        SELECT {d} AS key, id, MAX(title) AS title, MAX(author) AS author, MAX(pages) AS pages,
+               MAX(rating) AS rating, MAX(pub_year) AS pub_year, MAX(finished_on) AS finished_on,
+               (SELECT format FROM readings r WHERE r.book_id = slice.id AND r.finished_on IS NOT NULL
+                ORDER BY r.finished_on DESC LIMIT 1) AS format
+        FROM slice WHERE {w} GROUP BY key, id
+        ORDER BY MAX(finished_on), MAX(title)
+    """.format(d=dim.sql, w=where), params).fetchall()
+    groups = {}
+    for row in rows:
+        book = {name: row[name] for name in ("id", "title", "author", "pages", "rating", "pub_year", "finished_on", "format")}
+        groups.setdefault(row["key"], []).append(book)
+    if dim.kind == "ordered" and groups:
+        keys = _all_keys(dim.step, list(groups))
+    else:
+        keys = sorted(groups, key=lambda key: (-len(groups[key]), str(dim.format(key)).lower()))
+    shown = len({book["id"] for books in groups.values() for book in books})
+    return {
+        "kind": "groups",
+        "dimension": dimension,
+        "ordered": dim.kind == "ordered",
+        "groups": [{"key": key, "label": dim.format(key), "books": groups.get(key, [])} for key in keys],
+        "excluded": total - shown,
+    }
+
+
+def people(conn, filters):
+    """Everyone who gave or recommended a book: how many, of which kind, and their average rating."""
+    where, params = _filter_clause(filters)
+    rows = conn.execute(SLICE + """
+        SELECT name, COUNT(*) AS books, ROUND(AVG(rating), 1) AS avg_rating, COUNT(rating) AS rated,
+               SUM(origin = 'gift') AS gifts, SUM(origin = 'recommendation') AS recommendations
+        FROM (
+            SELECT origin_detail AS name, id, MAX(rating) AS rating, MAX(origin) AS origin
+            FROM slice
+            WHERE origin_detail IS NOT NULL AND origin_detail != 'none' AND """ + where + """
+            GROUP BY name, id
+        )
+        GROUP BY name
+        ORDER BY books DESC, name
+    """, params).fetchall()
+    return {"kind": "people", "people": [dict(row) for row in rows]}
 
 
 def compare_years(conn, dimension, metric, years, filters):
