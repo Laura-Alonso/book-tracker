@@ -11,11 +11,14 @@ Runs from .githooks before every commit and push, and in CI on every push.
 
 Findings show the file, line and kind of problem, never the value itself, so
 a secret doesn't get copied into terminal logs. Exact personal values (name,
-address, phone) live in .private-patterns, which is never committed.
+address, phone) live in .private-patterns, which is never committed. Keys a
+reader saved in Settings are read from the local databases and blocked by
+their exact value, with no way to allow them.
 """
 import argparse
 import fnmatch
 import re
+import sqlite3
 import subprocess
 import sys
 from collections import namedtuple
@@ -25,7 +28,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PRIVATE_FILE = ROOT / ".private-patterns"
 ALLOW_MARKER = "private-check: allow"
 
-Rule = namedtuple("Rule", "name pattern accept")
+# strict rules can't be silenced with the allow marker.
+Rule = namedtuple("Rule", "name pattern accept strict", defaults=(False,))
 Finding = namedtuple("Finding", "path line rule")
 
 BLOCKED_NAMES = (
@@ -34,9 +38,14 @@ BLOCKED_NAMES = (
     "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_dsa*", "id_ecdsa*",
     "id_ed25519*", "credentials*.json",
     "*.csv", "*.tsv", "*.xls", "*.xlsx",
+    # Library backups, like books.db.v9.bak.
+    "*.bak", "*.db.*",
 )
 ALLOWED_NAMES = (".env.example", ".private-patterns.example")
 BLOCKED_FOLDERS = ("data",)
+# Every SQLite database starts with this, whatever its file is called.
+SQLITE_HEADER = b"SQLite format 3\0"
+SAVED_KEY_RULE = "key saved in Settings"
 
 ALLOWED_EMAIL_DOMAINS = ("example.com", "example.org", "users.noreply.github.com")
 ALLOWED_EMAILS = ("noreply@anthropic.com", "noreply@github.com", "git@github.com")
@@ -133,6 +142,29 @@ def load_private_rules(text):
     return rules
 
 
+def saved_key_rules(folder):
+    """Exact-value rules for every key saved in Settings in the local databases.
+
+    The app keeps a reader's own API keys in the settings table, under names
+    ending in _key. Those values must never reach git, so each one is blocked
+    wherever it appears, allow marker or not.
+    """
+    rules = []
+    for path in sorted(Path(folder).glob("*.db")):
+        try:
+            conn = sqlite3.connect("file:{}?mode=ro".format(path.as_uri()[len("file://"):]), uri=True)
+            try:
+                values = [row[0] for row in conn.execute(
+                    "SELECT value FROM settings WHERE key LIKE '%\\_key' ESCAPE '\\' AND length(value) >= 8")]
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            # An older library with no settings table has no keys to protect.
+            continue
+        rules += [Rule(SAVED_KEY_RULE, re.compile(re.escape(value)), _always, True) for value in values]
+    return rules
+
+
 def blocked_path(path):
     """Return why this file may never be committed, or None."""
     parts = Path(path).parts
@@ -149,17 +181,23 @@ def blocked_path(path):
 def scan_text(path, text, rules):
     findings = []
     for number, line in enumerate(text.splitlines(), 1):
-        if ALLOW_MARKER in line:
-            continue
+        allowed = ALLOW_MARKER in line
         for rule in rules:
+            if allowed and not rule.strict:
+                continue
             if any(rule.accept(match) for match in rule.pattern.finditer(line)):
                 findings.append(Finding(path, number, rule.name))
     return findings
 
 
 def scan_blob(path, content, rules):
+    if content.startswith(SQLITE_HEADER):
+        return [Finding(path, 0, "a database, which may hold the library or saved keys")]
     if b"\0" in content[:8000]:
-        return []
+        # Other binary files, like images, are only checked for saved keys.
+        strict = [rule for rule in rules if rule.strict]
+        text = content.decode("latin-1")
+        return [Finding(path, 0, rule.name) for rule in strict if rule.pattern.search(text)]
     return scan_text(path, content.decode("utf-8", "replace"), rules)
 
 
@@ -258,6 +296,7 @@ def main(argv=None):
             return 2
     elif not args.all:
         print("Warning: .private-patterns is missing. Run scripts/setup.sh to create it.", file=sys.stderr)
+    rules += saved_key_rules(ROOT / "data")
 
     if args.all:
         findings = _scan_index(_names(_git("ls-files", "-z")), rules)

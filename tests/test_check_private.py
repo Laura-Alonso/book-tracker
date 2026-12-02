@@ -104,6 +104,58 @@ class BinaryFiles(unittest.TestCase):
         self.assertEqual(check_private.scan_blob("x.png", b"\x89PNG\0AKIA", check_private.RULES), [])
 
 
+class SavedKeys(unittest.TestCase):
+    # Made up, and split so this file passes its own scanner.
+    KEY = "saved-" + "key-0123456789abcdef"
+
+    def setUp(self):
+        import sqlite3
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        conn = sqlite3.connect(str(self.folder / "books.db"))
+        conn.executescript("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+        conn.executemany("INSERT INTO settings VALUES (?, ?)",
+                         [("google_books_key", self.KEY), ("search_language", "Spanish"), ("spain_isbn", "1")])
+        conn.commit()
+        conn.close()
+        self.rules = check_private.saved_key_rules(self.folder)
+
+    def test_only_keys_become_rules(self):
+        self.assertEqual(len(self.rules), 1)
+        self.assertEqual(rules_hit("Spanish", self.rules), [])
+
+    def test_saved_key_is_blocked_even_with_the_allow_marker(self):
+        line = 'KEY = "{}"  # private-'.format(self.KEY) + "check: allow"
+        self.assertEqual(rules_hit(line, self.rules), [check_private.SAVED_KEY_RULE])
+
+    def test_saved_key_is_found_in_binary_files(self):
+        blob = b"\x89PNG\0" + self.KEY.encode()
+        found = check_private.scan_blob("x.png", blob, self.rules)
+        self.assertEqual([finding.rule for finding in found], [check_private.SAVED_KEY_RULE])
+
+    def test_finding_never_shows_the_key(self):
+        found = check_private.scan_text("file", self.KEY, self.rules)
+        self.assertNotIn(self.KEY, repr(found))
+
+    def test_library_without_settings_has_no_keys(self):
+        import sqlite3
+        conn = sqlite3.connect(str(self.folder / "dev.db"))
+        conn.execute("CREATE TABLE books (id INTEGER)")
+        conn.close()
+        self.assertEqual(len(check_private.saved_key_rules(self.folder)), 1)
+
+
+class Databases(unittest.TestCase):
+    def test_any_database_is_blocked_by_its_content(self):
+        found = check_private.scan_blob("notes.txt", b"SQLite format 3\0rest", check_private.RULES)
+        self.assertEqual(len(found), 1)
+
+    def test_backups_are_blocked_by_name(self):
+        for path in ("books.db.v9.bak", "old/library.bak"):
+            self.assertIsNotNone(check_private.blocked_path(path), path)
+
+
 class OutgoingCommits(unittest.TestCase):
     PRIVATE_EMAIL = "person" + "@somewhere.test"
 

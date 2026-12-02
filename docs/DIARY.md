@@ -4,36 +4,39 @@ Updated with the `diary` skill (`/diary`). New sessions load "Pick up here" and 
 
 ## Pick up here
 
-_Last updated: 2026-12-01, branch `develop`._
+_Last updated: 2026-12-02, branch `develop`._
 
-- **Next step:** have the user try the new bulk selection in the library (Change status and Delete) with `python3 server.py --dev` before using it on the real library, then ask whether to commit. After that, the open questions under Pending.
-- Uncommitted on `develop`: the reading calendar and whole saga numbers (schema 10, 2026-11-22) and bulk selection (2026-11-28). All 204 tests pass. `main` and `develop` last matched at the 2026-11-17 release (`7186bf0`).
-- The real library is at schema 9, with backups `data/books.db.v*.bak`. Schema 10 upgrades it the next time the server starts after this work. Those backups come only from upgrades, so nothing backs up the library before a bulk delete. Restart any server after a Python change.
-- Books imported from the Kobo have no finish dates, so the dashboard's current-year default leaves them out until dates are added, or with Any year.
-- **The GitHub repo is public since 2026-12-01.** Everything pushed, including commit authors, messages and pull requests, is visible to anyone, so the audit before each push matters more now.
-- **Never push without explicit approval for that specific push**, and run the `audit` skill before every push. No Claude attribution in commits or pull requests.
-- Charts must be checked in a browser: use headless Google Chrome (`--headless=new --virtual-time-budget=… --dump-dom` or `--screenshot`) against a throwaway server and database. Hide `.widgets.loading` opacity in screenshot copies, or they look faded. Safari automation is off.
-- Run the dataviz palette validator with `python3`, since there is no Node.
-- Wikidata rate-limits quickly. Avoid bursts of author lookups when testing.
+- **Next step:** ask the user how the new look and the searches feel. They already use it on the real library (production server, port 8000). Release to `main` only when asked.
+- Committed on `develop`, not pushed: the reading-room style, Settings and catalogs (schema 11), and stricter key protection in the privacy check. All 233 tests pass. `main` matches GitHub at `6f45362`.
+- The real library is now at schema 11 (backups up to `data/books.db.v10.bak`). `data/dev.db` is still at schema 6 and upgrades on its next `--dev` start. Nothing backs the library up before a bulk delete. Restart any server after a Python change.
+- The user saved their Google Books key in the real library on 2026-12-02 (search language Spanish, Spain's agency on). One test search with it returned 10 results with pages, so the key works. It is stored as plain text in `data/books.db` (ignored by git). Never print it.
+- Spain's ISBN agency is read from its public web pages (no API), with a session cookie. If searches from it stop finding anything, its page layout probably changed: see `parse_spain_results` in `catalog.py`.
+- **The GitHub repo is public.** Never push without explicit approval for that specific push, and run the `audit` skill first. No Claude attribution in commits or pull requests.
+- Charts must be checked in a browser: headless Google Chrome (`--screenshot`, with `--blink-settings=preferredColorScheme=0` for dark) against a throwaway server and database. To script clicks, serve a test page from the same origin through a small proxy in the scratchpad. Run the dataviz validator with `python3`.
 
 ## Pending
 
 **Open questions**
 
 - [ ] What should the comparison charts look like instead? The user dislikes the current ones, but hasn't said why yet.
-- [ ] Which dashboard style? The user dislikes the current look, because it doesn't fit a book project, and wants something cozy or library-like. A demo with invented books compares three drawers: hand-made library (shelves, stacked books, index cards, no library), Apache ECharts with a warm theme, and Observable Plot with an editorial look. It was published as a private artifact, "Reading Room Chart Styles", on 2026-11-27. A library would be a new dependency, which the user must approve. The demo's genre colors were cut to three (by format) after validation: four warm hues failed in dark mode.
-- [ ] A second catalog for Spanish books: Google Books with a free key, or Spain's ISBN agency database? Needed because Open Library misses many Spanish editions.
+- [ ] Does the reading-room look work for the user? It follows Drawer A of the "Reading Room Chart Styles" demo, but the demo's stacked-slab and shelf-of-spines charts were not added as new chart types. Existing charts were restyled instead. Offer them if the user wants more.
 
 **Product ideas**
 
-- [ ] Better coverage of Spanish editions. Open Library lacks many of them: one known Spanish edition wasn't found by title or ISBN. Google Books as a fallback was offered on 2026-11-11 and declined for now. It needs a free API key kept out of git, and keyless requests got "too many requests". The workaround is to search the original title or the author.
-
+- [ ] Check whether the Spanish edition Open Library missed (2026-11-16, "a veterinary manual") is now found through Spain's ISBN agency.
 - [ ] Reading pace, and a yearly reading goal.
 - [ ] Support more than one genre and author per book. Today each book has one of each.
 - [ ] Use from a phone. It only runs on the user's Mac for now.
-- [ ] Merges made with GitHub's web button take the GitHub profile name as author, which matches `.private-patterns`. Merge locally, or change the profile name, before the next release.
+- [ ] Merges made with GitHub's web button take the GitHub profile name as author, which matches `.private-patterns`. Release by merging locally (`git merge --no-ff develop` on `main`), as on 2026-12-01.
 
 ## Decisions
+
+- Saved API keys can never be committed: `scripts/check_private.py` reads the keys in `data/*.db` `settings` and blocks their exact value in any file, binary ones included, and the allow marker doesn't apply to them. It also blocks any SQLite file by its content and `*.bak` backups by name. Asked by the user on 2026-12-02. The rule is written in `CLAUDE.md` under Privacy.
+
+- Catalogs: Open Library always, Spain's ISBN agency (switchable, asked only for Spanish or any search language), and Google Books only with the reader's own key, pasted in Settings. The user chose this so each reader brings their own key and none lives in the code. The key is stored in the database's `settings` table and only its last 4 characters are ever sent to the page.
+- The search language narrows what is asked: Open Library prefers editions in it, Google Books is restricted to it, and Spanish puts the Spanish agency first. Editions from one catalog are never merged, so each edition shows with its year and publisher.
+- The dashboard look is the hand-made reading room (Drawer A), chosen by the user, with no chart library: index cards for totals, spines on a wooden shelf, warm colors, serif type. It uses fonts already on the Mac (Baskerville, Courier), not web fonts, so nothing loads from outside. Light and dark both exist, and Settings offers Same as this computer, Dark or Light, saved in the browser.
+- The map stays "more books, richer color", as the user chose, now in amber instead of blue. Compared series stay blue and orange. All palettes passed the dataviz validator in both modes.
 
 - Python standard library, SQLite and plain JavaScript, because the Mac had no Node or Flask and this needs nothing installed. New dependencies need the user's approval.
 - Each dashboard breakdown is one entry in `DIMENSIONS` in `store.py`, so the dashboard can grow without chart-specific code.
@@ -62,11 +65,30 @@ _Last updated: 2026-12-01, branch `develop`._
 
 ## Log
 
+### 2026-12-02: Google Books key in use, and key protection
+
+- The user pasted their own key in Settings on the production server. Checked without showing it: stored in `data/books.db` `settings`, and one Google Books search with it returned 10 results with page counts.
+- Told the user the key is plain text in that file, so restricting it to the Books API in Google Cloud is worth doing, and how to see each result's source in the book dialog.
+- A code comment in `catalog.py` now uses a stand-in title instead of a real one.
+- At the user's request, the privacy check now protects saved keys (see Decisions). Verified: 7 new tests with a made-up key, and the user's real key, checked in memory without printing it, is blocked even on a line with the allow marker.
+- Committed to `develop` at the user's request: the catalogs, Settings and new look as one commit, the key protection as another. Not pushed.
+
+### 2026-12-01: Reading-room look, Settings and more catalogs
+
+- The user tried bulk selection (Change status and Delete) and it works.
+- New look, from the user's pick of Drawer A: warm paper and wood colors, serif headings, Courier labels, totals as ruled index cards, columns as book spines on a shelf, ranked bars against a bookend, amber map. Light and dark both validated (series, map steps and comparison colors pass the validator; text contrast checked).
+- Settings page: theme, search language, Spain's ISBN agency on or off, and a Google Books key with a "How do I get a key?" popover with the steps. `GET`/`PUT /api/settings`, `store.get_settings`, `update_settings`, `catalog_settings`. Schema 11.
+- Search asks every catalog in use at once and shows each result's source and publisher. A catalog that fails adds a note, and the search only fails when all do. Picking an agency edition fetches its page count and language from its own page (`/api/lookup/spain`).
+- The agency lists matches A to Z, so results are re-ranked by how many searched words they contain. Titles it files as "Ventana, la" get the article back in front ("La ventana").
+- Verified: 226 tests (22 new in `tests/test_catalogs.py`, with made-up pages and books), real searches against the agency and Open Library, and headless Chrome: dashboard and Settings screenshots in light and dark, plus a scripted search in the book dialog that filled title, author, year, pages and language. Not committed.
+
 ### 2026-12-01: Privacy check and public repo
 
 - The user added their personal values to `.private-patterns` themselves.
 - Scanned every tracked file, the uncommitted changes, all 13 commits (contents, messages, authors), the 2 pull requests and the issues with `scripts/check_private.py` rules. Library titles were compared against every file in history: no matches. No keys, tokens or binaries anywhere.
 - One finding: GitHub's web merges `696fcff` and `14cbe9d` use the profile name as author, matching `.private-patterns`. The user chose to keep them, and the repo was made public with `gh repo edit --visibility public`.
+- The user deleted `.private-patterns.example`, so `scripts/setup.sh` now writes the template itself. Tested in an empty copy.
+- Released: `develop` (`4699a30`) and `main` (`6f45362`) pushed after the audit passed, with the user's approval for each.
 
 ### 2026-11-28: Select several books at once
 

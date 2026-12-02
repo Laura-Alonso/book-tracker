@@ -6,6 +6,7 @@ data/
 *.db-shm
 *.sqlite
 *.sqlite3
+*.bak
 *.csv
 *.tsv
 *.xls

@@ -40,6 +40,8 @@ The user cares about this a lot. Never commit keys, personal details, full home-
 
 The pre-commit and pre-push hooks enforce this, and a block means something needs fixing. Don't use `--no-verify`, and don't add a `private-check: allow` marker or loosen `scripts/check_private.py` without asking the user first. Never print or copy the contents of `.private-patterns` into tracked files.
 
+API keys a reader enters, like the Google Books key, are kept only in the `settings` table of their local database. Never put a real key in code, tests, docs, config or `.env` files, commit messages or pull requests, and never print one, even partly. Tests use obvious fakes that don't look like real keys. The privacy check reads the keys saved in `data/*.db` and blocks their exact value anywhere, with no allow marker. It also blocks any database file and backups such as `*.bak`.
+
 ## Diary
 
 Use the `diary` skill to update `docs/DIARY.md` after meaningful work and when the user is stopping. A hook loads "Pick up here" at the start of each session, so keep it accurate.
