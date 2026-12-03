@@ -4,36 +4,50 @@ Updated with the `diary` skill (`/diary`). New sessions load "Pick up here" and 
 
 ## Pick up here
 
-_Last updated: 2026-12-01, branch `develop`._
+_Last updated: 2026-12-02, branch `develop`._
 
-- **Next step:** have the user try the new bulk selection in the library (Change status and Delete) with `python3 server.py --dev` before using it on the real library, then ask whether to commit. After that, the open questions under Pending.
-- Uncommitted on `develop`: the reading calendar and whole saga numbers (schema 10, 2026-11-22) and bulk selection (2026-11-28). All 204 tests pass. `main` and `develop` last matched at the 2026-11-17 release (`7186bf0`).
-- The real library is at schema 9, with backups `data/books.db.v*.bak`. Schema 10 upgrades it the next time the server starts after this work. Those backups come only from upgrades, so nothing backs up the library before a bulk delete. Restart any server after a Python change.
-- Books imported from the Kobo have no finish dates, so the dashboard's current-year default leaves them out until dates are added, or with Any year.
-- **The GitHub repo is public since 2026-12-01.** Everything pushed, including commit authors, messages and pull requests, is visible to anyone, so the audit before each push matters more now.
-- **Never push without explicit approval for that specific push**, and run the `audit` skill before every push. No Claude attribution in commits or pull requests.
-- Charts must be checked in a browser: use headless Google Chrome (`--headless=new --virtual-time-budget=… --dump-dom` or `--screenshot`) against a throwaway server and database. Hide `.widgets.loading` opacity in screenshot copies, or they look faded. Safari automation is off.
-- Run the dataviz palette validator with `python3`, since there is no Node.
-- Wikidata rate-limits quickly. Avoid bursts of author lookups when testing.
+- **Next step:** have the user try the new dashboard, the language button and the Nobel mark (restart the server and reload). The real library is at schema 12; the next start upgrades it to 15: the final dashboard layout and the table for the challenges' lists (backup `data/books.db.v12.bak` first). Also show the new Challenges page. Then ask whether to commit. Release to `main` only when asked.
+- Committed on `develop`, not pushed: Settings and catalogs (schema 11) and key protection (`913a712`). Uncommitted: the redesign in `static/` only, no server changes. All 233 tests pass. `main` matches GitHub at `6f45362`.
+- The real library is now at schema 11 (backups up to `data/books.db.v10.bak`). `data/dev.db` is still at schema 6 and upgrades on its next `--dev` start. Nothing backs the library up before a bulk delete. Restart any server after a Python change.
+- The user saved their Google Books key in the real library on 2026-12-02 (search language Spanish, Spain's agency on). One test search with it returned 10 results with pages, so the key works. It is stored as plain text in `data/books.db` (ignored by git). Never print it.
+- Spain's ISBN agency is read from its public web pages (no API), with a session cookie. If searches from it stop finding anything, its page layout probably changed: see `parse_spain_results` in `catalog.py`.
+- **The GitHub repo is public.** Never push without explicit approval for that specific push, and run the `audit` skill first. No Claude attribution in commits or pull requests.
+- Headless screenshots freeze entry animations, so open dialogs and lists look faded. Add `--force-prefers-reduced-motion` to see them as they really are.
+- Charts must be checked in a browser: headless Google Chrome (`--screenshot`, with `--blink-settings=preferredColorScheme=0` for dark) against a throwaway server and database. To script clicks, serve a test page from the same origin through a small proxy in the scratchpad. Run the dataviz validator with `python3`.
 
 ## Pending
 
 **Open questions**
 
 - [ ] What should the comparison charts look like instead? The user dislikes the current ones, but hasn't said why yet.
-- [ ] Which dashboard style? The user dislikes the current look, because it doesn't fit a book project, and wants something cozy or library-like. A demo with invented books compares three drawers: hand-made library (shelves, stacked books, index cards, no library), Apache ECharts with a warm theme, and Observable Plot with an editorial look. It was published as a private artifact, "Reading Room Chart Styles", on 2026-11-27. A library would be a new dependency, which the user must approve. The demo's genre colors were cut to three (by format) after validation: four warm hues failed in dark mode.
-- [ ] A second catalog for Spanish books: Google Books with a free key, or Spain's ISBN agency database? Needed because Open Library misses many Spanish editions.
+- [ ] Does the reading-room look work for the user? It follows Drawer A of the "Reading Room Chart Styles" demo, but the demo's stacked-slab and shelf-of-spines charts were not added as new chart types. Existing charts were restyled instead. Offer them if the user wants more.
 
 **Product ideas**
 
-- [ ] Better coverage of Spanish editions. Open Library lacks many of them: one known Spanish edition wasn't found by title or ISBN. Google Books as a fallback was offered on 2026-11-11 and declined for now. It needs a free API key kept out of git, and keyless requests got "too many requests". The workaround is to search the original title or the author.
-
+- [ ] Check whether the Spanish edition Open Library missed (2026-11-16, "a veterinary manual") is now found through Spain's ISBN agency.
 - [ ] Reading pace, and a yearly reading goal.
 - [ ] Support more than one genre and author per book. Today each book has one of each.
 - [ ] Use from a phone. It only runs on the user's Mac for now.
-- [ ] Merges made with GitHub's web button take the GitHub profile name as author, which matches `.private-patterns`. Merge locally, or change the profile name, before the next release.
+- [ ] Merges made with GitHub's web button take the GitHub profile name as author, which matches `.private-patterns`. Release by merging locally (`git merge --no-ff develop` on `main`), as on 2026-12-01.
 
 ## Decisions
+
+- The interface is in English or Spanish, chosen with the EN/ES button or in Settings and saved in the browser. Code, data and server stay in English: `static/i18n.js` translates sentences (`t()`) and stored values (`tv()`), with the user's genre names (Costumbrismo, Intriga, Divulgación, Historia, Cuentos). Country names stay as Wikidata gives them, in English.
+- Dashboard as the user asked on 2026-12-02, fixed (schema 13 sets it, `DASHBOARD_LAYOUT`): charts can't be added, moved, edited or removed; each card only offers its table view. Filters sit beside the page title and the totals are one compact strip. Layout on six columns: the daily tracker in a tall column on the left (hidden with Any year, the rest closes up); genre piles; language and format donuts; length piles in 100-page steps; decades as columns of squares, one per book; years as a grid with a row per century and a column per year, darker with more books (future years not drawn); people who gave or recommended books; the world map. The tracker is squared paper with warm tones from the page's palette taking turns per reading, a bold outline around each reading and fine lines between its days. Books are drawn square-cornered and flat: no circles or rounded slabs. Readings only show with Any year. New totals: Nobel authors (distinct) and average days to read a book (start and finish both counted).
+- Charts that draw each book color it by format, always with a legend: Paper brick (`#a8452f` light, `#d6775c` dark), Ebook ink blue (`#2d679c`, `#5f93d6`), Audiobook green. The user asked for a red and blue that suit the page. They pass the validator only with secondary encoding (CVD 6–8). An olive green was tried and failed against the brick.
+- Challenges page (`#challenges`). First challenge: a book by every Nobel laureate in Literature, as a sticker album, one slot per laureate in year order with year and name; a read book by that author sticks its cover (or a drawn cover with the title), a pending or reading one is marked in the slot. The list comes from the Nobel Prize's own API (api.nobelprize.org, no key), kept 30 days in `reference_lists` (schema 15). Authors match by name ignoring accents and middle names.
+
+- Every `<select>` becomes a searchable dropdown (`enhanceSelect` in `static/app.js`), at the user's request. The real select stays hidden as the source of truth, so forms, `select.value = …` and change events work as before, and selects added later are enhanced automatically. Write new dropdowns as plain `<select>`.
+- Nothing native from the browser, at the user's request (2026-12-02): no `confirm()`, `alert()` or `prompt()` (use `askConfirm()`), no validation bubbles (forms are `novalidate`, `validateForm()` writes messages under fields), no `title` tooltips (use `data-tip`), no `<datalist>` (use `data-suggest`), no native date picker (`type="date"` inputs get the page's own calendar), and checkboxes and radios are drawn by CSS.
+- Each book has its own page at `#book/<id>`, laid out as one card that fits on a laptop screen without scrolling, as the user asked: status, Edit and Delete at the top right, the book and its details on the left, readings and notes in a side column. Clicking a book in the library or on the Sagas page opens it.
+- The dashboard is the home page, and Settings is a sheet opened from the gear in the top bar, not a page. UI text uses the system sans; serif is only for titles and figures.
+
+- Saved API keys can never be committed: `scripts/check_private.py` reads the keys in `data/*.db` `settings` and blocks their exact value in any file, binary ones included, and the allow marker doesn't apply to them. It also blocks any SQLite file by its content and `*.bak` backups by name. Asked by the user on 2026-12-02. The rule is written in `CLAUDE.md` under Privacy.
+
+- Catalogs: Open Library always, Spain's ISBN agency (switchable, asked only for Spanish or any search language), and Google Books only with the reader's own key, pasted in Settings. The user chose this so each reader brings their own key and none lives in the code. The key is stored in the database's `settings` table and only its last 4 characters are ever sent to the page.
+- The search language narrows what is asked: Open Library prefers editions in it, Google Books is restricted to it, and Spanish puts the Spanish agency first. Editions from one catalog are never merged, so each edition shows with its year and publisher.
+- The dashboard look is the hand-made reading room (Drawer A), chosen by the user, with no chart library: index cards for totals, spines on a wooden shelf, warm colors, serif type. It uses fonts already on the Mac (Baskerville, Courier), not web fonts, so nothing loads from outside. Light and dark both exist, and Settings offers Same as this computer, Dark or Light, saved in the browser.
+- The map stays "more books, richer color", as the user chose, now in amber instead of blue. Compared series stay blue and orange. All palettes passed the dataviz validator in both modes.
 
 - Python standard library, SQLite and plain JavaScript, because the Mac had no Node or Flask and this needs nothing installed. New dependencies need the user's approval.
 - Each dashboard breakdown is one entry in `DIMENSIONS` in `store.py`, so the dashboard can grow without chart-specific code.
@@ -62,11 +76,69 @@ _Last updated: 2026-12-01, branch `develop`._
 
 ## Log
 
+### 2026-12-02: Warmer red and blue, and the Nobel challenge
+
+- New format colors, validated in both modes; the ebook blue is also the language and Reading color.
+- At the user's request, the album was made more compact: 12 stickers to a row at 1300px instead of 8, with a smaller head. Checked in headless Chrome.
+- Challenges page with the Nobel sticker album: `catalog.nobel_literature`, `/api/challenges/nobel`, `store.reference_list` and `save_reference_list`, schema 15. Tabs for All, Already read and Missing, a progress bar, and a Refresh link.
+- Verified: tests (Nobel parsing with made-up laureates, the saved list going stale), a real fetch (123 laureates, 1901 to 2026, shared prizes as separate slots), every sentence translated, and headless Chrome in light and dark with made-up books by real laureates: read with and without a cover, pending and reading. Not committed.
+
+### 2026-12-02: Dashboard, third round
+
+- At the user's request: decades and years are separate charts again (schema 14 adds `heat` for years); decade labels no longer overlap; tracker tones taken from the page's palette; book units square-cornered and flat.
+- Found with a made-up library shaped like the real one (167 books, 1856 to 2026, only counts read from the real library): genre names broke mid-word with 18 genres, so names slant under narrow piles; slanted names had widened their columns and piles overlapped, fixed by taking them out of the column's width; the tracker left an empty column with Any year, now hidden; the Spanish total label is "Días por libro" so it fits.
+- Verified: tests, every `t()` sentence has its Spanish line, and headless Chrome screenshots in English and Spanish, light and dark, with a year and with Any year. Not committed.
+
+### 2026-12-02: Dashboard, second round
+
+- At the user's request: tracker redrawn as squared paper (SVG, 21px squares, six soft tones validated by eye in both themes, bold outline per reading, dashed while still reading), smaller totals, filters in the head, no chart editing (editor, Add chart, move and remove gone; Country/Continent on the map is now a view only), language donut without numbers in its legend, format as a donut, decades and years merged into one drill-down chart, and charts sharing rows.
+- Schema 13 replaces the charts again with the final layout (also for libraries that reached 12).
+- Verified: tests, and headless Chrome in English and Spanish, light and dark: screenshots, the decade drill-down and back, and no edit controls. Not committed.
+
+### 2026-12-02: New dashboard, Spanish and the Nobel mark
+
+- New chart types (`stack`, `shelf`, `dots`, `donut`, `split`, `people`; `calendar` is now the daily tracker of the image the user shared). `/api/groups` and `/api/people`, `store.book_groups` and `store.people`; `summary` adds `nobel_authors` and `avg_days`. "Times read" is now "Readings". Schema 12 replaces the charts with the new layout.
+- Language button (EN/ES) in the top bar and in Settings; the whole page and its messages translated. A Nobel winner's book page shows a "Nobel Prize" mark next to the author.
+- Verified: 244 tests (11 new in `tests/test_dashboard_layout.py`), palette validator for format and language colors in both modes, a check that every `t()` sentence has its Spanish line, and headless Chrome with made-up books in English and Spanish, light and dark, any year and 2026, with no script errors. Not committed.
+
+### 2026-12-02: Book pages, and nothing native from the browser
+
+- Reworked the page at the user's request, because it felt too spread out: one compact card, actions top right (status, Edit, a delete icon), details in a grid under the title, readings as a small timeline beside them, stars that fill partly (4.5 shows four and a half). Checked at 1280×800 in light and dark: it fits without scrolling.
+
+- Each book has a page (`#book/<id>`): cover, saga, title, author, status, stars, Edit, a status dropdown and Delete (with the in-page confirmation), the quote, details, every reading with its days, and notes. The library and Sagas link to it.
+- Replaced the browser's remaining own UI: validation bubbles, tooltips, datalist suggestions and the date picker, plus custom checkboxes and radios. Calendar: month and year arrows, typing a date, Today and Clear, min and max respected, arrow keys between days, Escape closes only the calendar.
+- Verified in headless Chrome with made-up books: a scripted run (page contents, Edit, field messages for an empty title and a rating of 7, the calendar refusing an invalid typed date and picking a valid one, suggestions filtering, saving with a toast, delete asking in-page, a data-tip tooltip, the batch dialog asking for a status) with `confirm`, `alert` and `prompt` stubbed and never called. Screenshots of the page and calendar checked by eye. 233 tests pass. Not committed.
+
+### 2026-12-02: Professional redesign
+
+- At the user's request: the dashboard is the home page and "Book Tracker" links to it; dropdowns have a search box (keyboard: arrows, Enter, Escape closes only the list); deleting books, removing a chart or a key asks inside the page; sagas start collapsed, with Expand all; a sun/moon button in the top bar switches the theme; a gear opens Settings as a side sheet.
+- Overall polish so it looks like a product: drawn icons (no icon library), page headers, a sticky top bar, filter bar, segmented tabs, a single list for the library, icon actions on chart cards, consistent controls, shadows and dialogs, centered toasts. Chart colors unchanged.
+- Verified in headless Chrome against a throwaway database of made-up books: screenshots of every view in light and dark, and a scripted run checking the dropdown filter and keyboard, value sync, Escape inside a dialog, the theme button, the settings sheet, the delete confirmation (cancel keeps the books), saga collapse and the chart editor's dropdowns. 233 tests pass. Not committed.
+
+### 2026-12-02: Google Books key in use, and key protection
+
+- The user pasted their own key in Settings on the production server. Checked without showing it: stored in `data/books.db` `settings`, and one Google Books search with it returned 10 results with page counts.
+- Told the user the key is plain text in that file, so restricting it to the Books API in Google Cloud is worth doing, and how to see each result's source in the book dialog.
+- A code comment in `catalog.py` now uses a stand-in title instead of a real one.
+- At the user's request, the privacy check now protects saved keys (see Decisions). Verified: 7 new tests with a made-up key, and the user's real key, checked in memory without printing it, is blocked even on a line with the allow marker.
+- Committed to `develop` at the user's request: the catalogs, Settings and new look as one commit, the key protection as another. Not pushed.
+
+### 2026-12-01: Reading-room look, Settings and more catalogs
+
+- The user tried bulk selection (Change status and Delete) and it works.
+- New look, from the user's pick of Drawer A: warm paper and wood colors, serif headings, Courier labels, totals as ruled index cards, columns as book spines on a shelf, ranked bars against a bookend, amber map. Light and dark both validated (series, map steps and comparison colors pass the validator; text contrast checked).
+- Settings page: theme, search language, Spain's ISBN agency on or off, and a Google Books key with a "How do I get a key?" popover with the steps. `GET`/`PUT /api/settings`, `store.get_settings`, `update_settings`, `catalog_settings`. Schema 11.
+- Search asks every catalog in use at once and shows each result's source and publisher. A catalog that fails adds a note, and the search only fails when all do. Picking an agency edition fetches its page count and language from its own page (`/api/lookup/spain`).
+- The agency lists matches A to Z, so results are re-ranked by how many searched words they contain. Titles it files as "Ventana, la" get the article back in front ("La ventana").
+- Verified: 226 tests (22 new in `tests/test_catalogs.py`, with made-up pages and books), real searches against the agency and Open Library, and headless Chrome: dashboard and Settings screenshots in light and dark, plus a scripted search in the book dialog that filled title, author, year, pages and language. Not committed.
+
 ### 2026-12-01: Privacy check and public repo
 
 - The user added their personal values to `.private-patterns` themselves.
 - Scanned every tracked file, the uncommitted changes, all 13 commits (contents, messages, authors), the 2 pull requests and the issues with `scripts/check_private.py` rules. Library titles were compared against every file in history: no matches. No keys, tokens or binaries anywhere.
 - One finding: GitHub's web merges `696fcff` and `14cbe9d` use the profile name as author, matching `.private-patterns`. The user chose to keep them, and the repo was made public with `gh repo edit --visibility public`.
+- The user deleted `.private-patterns.example`, so `scripts/setup.sh` now writes the template itself. Tested in an empty copy.
+- Released: `develop` (`4699a30`) and `main` (`6f45362`) pushed after the audit passed, with the user's approval for each.
 
 ### 2026-11-28: Select several books at once
 

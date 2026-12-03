@@ -168,7 +168,8 @@ class Stats(unittest.TestCase):
     def test_length_buckets(self):
         result = store.stats(self.conn, "length", "books", {})
         self.assertEqual(self.values(result)["800+ pages"], 1)
-        self.assertEqual(self.values(result)["Under 200 pages"], 1)
+        self.assertEqual(self.values(result)["100–199 pages"], 1)
+        self.assertEqual(self.values(result)["300–399 pages"], 1)
 
     def test_decimal_ratings_group_into_whole_numbers(self):
         result = store.stats(self.conn, "rating", "books", {})
@@ -300,7 +301,9 @@ class Migration(unittest.TestCase):
         books = {b["id"]: b for b in store.list_books(self.conn)}
         self.assertEqual(len(books), 3)
         self.assertEqual((books[1]["title"], books[1]["rating"], books[1]["notes"]), ("Read", 4, "kept"))
-        self.assertEqual(len(store.list_widgets(self.conn)), 1)
+        # Version 12 replaced the old charts with the dashboard the user asked for.
+        kinds = [(w["kind"], w["dimension"]) for w in store.list_widgets(self.conn)]
+        self.assertEqual(kinds, [(kind, dimension) for kind, dimension, _ in store.DASHBOARD_LAYOUT])
 
     def test_dates_become_readings(self):
         books = {b["id"]: b for b in store.list_books(self.conn)}
@@ -479,7 +482,7 @@ class Widgets(unittest.TestCase):
     def test_default_widgets_are_valid_and_not_recreated(self):
         conn = make_conn()
         widgets = store.list_widgets(conn)
-        self.assertEqual(len(widgets), len(store.DEFAULT_WIDGETS))
+        self.assertEqual(len(widgets), len(store.DASHBOARD_LAYOUT))
         for widget in widgets:
             store.delete_widget(conn, widget["id"])
         store.init_db(conn)
@@ -497,7 +500,7 @@ class CatalogSearch(unittest.TestCase):
         payload = {"docs": [{"title": "Dune", "author_name": ["Frank Herbert"],
                              "subject": ["Fiction", "Science fiction"]}]}
         with mock.patch.object(catalog, "_get_json", return_value=payload):
-            result = catalog.search_books("dune")[0]
+            result = catalog.search_books("dune")["results"][0]
         self.assertEqual((result["title"], result["author"]), ("Dune", "Frank Herbert"))
         self.assertNotIn("genre", result)
         self.assertNotIn("category", result)

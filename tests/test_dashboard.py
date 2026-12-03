@@ -20,9 +20,9 @@ class WidgetKinds(unittest.TestCase):
     def setUp(self):
         self.conn = make_conn()
 
-    def test_existing_charts_are_breakdowns(self):
-        widget = store.list_widgets(self.conn)[0]
-        self.assertEqual((widget["kind"], widget["options"]), ("chart", {}))
+    def test_new_dashboard_keeps_the_world_map(self):
+        widgets = store.list_widgets(self.conn)
+        self.assertIn(("chart", "country", {}), [(w["kind"], w["dimension"], w["options"]) for w in widgets])
 
     def test_compare_two_years(self):
         widget = store.create_widget(self.conn, {

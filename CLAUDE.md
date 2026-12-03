@@ -20,6 +20,7 @@ scripts/setup.sh            # once per clone, turns on the git hooks
 - `kobo.py`: reads titles and status from a Kobo over USB. It must never write to the device.
 - `places.py` and `static/world.json`: country names, continents and map outlines. Rebuild the map file with `python3 -B scripts/build_world_map.py`, which downloads public-domain Natural Earth data.
 - `static/`: the interface in plain JavaScript. Page content is set with `textContent`, because book titles come from outside.
+- `static/i18n.js`: the interface in English or Spanish. Write every visible sentence in English through `t()`, and stored values like genres through `tv()`, then add the Spanish line to `ES` or `ES_VALUES`.
 - `docs/DIARY.md`: progress, pending work and the handoff between sessions.
 
 To add a dashboard breakdown, add one entry to `DIMENSIONS` in `store.py`. Prefer this over chart-specific code. Schema changes need a migration in `init_db` using `PRAGMA user_version`, so the user's existing library survives.
@@ -39,6 +40,8 @@ To add a dashboard breakdown, add one entry to `DIMENSIONS` in `store.py`. Prefe
 The user cares about this a lot. Never commit keys, personal details, full home-folder paths, `data/` or exports of the library.
 
 The pre-commit and pre-push hooks enforce this, and a block means something needs fixing. Don't use `--no-verify`, and don't add a `private-check: allow` marker or loosen `scripts/check_private.py` without asking the user first. Never print or copy the contents of `.private-patterns` into tracked files.
+
+API keys a reader enters, like the Google Books key, are kept only in the `settings` table of their local database. Never put a real key in code, tests, docs, config or `.env` files, commit messages or pull requests, and never print one, even partly. Tests use obvious fakes that don't look like real keys. The privacy check reads the keys saved in `data/*.db` and blocks their exact value anywhere, with no allow marker. It also blocks any database file and backups such as `*.bak`.
 
 ## Diary
 
