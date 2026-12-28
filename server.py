@@ -41,6 +41,14 @@ def _search(conn, query):
     return catalog.search_books(text, store.catalog_settings(conn))
 
 
+def _synopsis(conn, query):
+    title = query.get("title", "").strip()
+    if not title:
+        raise BadRequest("A title is required")
+    return catalog.book_synopsis(title, query.get("author", "").strip() or None,
+                                 query.get("ol_key", "").strip() or None, store.catalog_settings(conn))
+
+
 def _spain_details(conn, query):
     return catalog.spain_details(query.get("id", "").strip())
 
@@ -144,6 +152,7 @@ GET_ROUTES = {
     "/api/people": lambda conn, query: store.people(conn, _filters(query)),
     "/api/lookup/search": _search,
     "/api/lookup/spain": _spain_details,
+    "/api/lookup/synopsis": _synopsis,
     "/api/settings": lambda conn, query: store.get_settings(conn),
     "/api/lookup/author": _author,
     "/api/lookup/saga": _saga,

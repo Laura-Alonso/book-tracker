@@ -96,6 +96,7 @@ const ICONS = {
   check: ["M5 12.5l4.5 4.5L19 7.5"],
   warning: ["M12 4l9 16H3z", "M12 10v4.5", "M12 17.2v.3"],
   calendar: ["M4 6h16v14H4z", "M4 10.5h16", "M8.5 3.5v5", "M15.5 3.5v5"],
+  download: ["M12 4v11", "M7 10.5l5 5 5-5", "M5 20h14"],
   back: ["M19 12H5", "M11 6l-6 6 6 6"],
   medal: ["M12 9.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11z", "M12 12.3l.9 1.8 2 .3-1.45 1.4.35 2-1.8-.95-1.8.95.35-2-1.45-1.4 2-.3z", "M8.5 10.5L6 3.5h4l2 4.5", "M15.5 10.5L18 3.5h-4l-1.1 2.5"],
   star: ["M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4.1-4 5.7-.8z"],
@@ -432,18 +433,28 @@ function renderStatusTabs() {
   $("#status-tabs").replaceChildren(...tabs);
 }
 
-function coverImage(url) {
-  if (!url) return h("div", { class: "cover" });
+// A book without a cover gets a plain drawn one: its initial on a warm tone,
+// the tone chosen from the title so the same book always looks the same.
+function drawnCover(title) {
+  const text = (title || "").trim();
+  let hash = 0;
+  for (const char of text) hash = (hash * 31 + char.codePointAt(0)) % 9973;
+  const initial = text ? [...text.replace(/^(the|el|la|los|las|un|una|a|o|os|as)\s+/i, "")][0].toUpperCase() : "";
+  return h("div", { class: `cover drawn tone-${hash % TRACKER_TONES}`, "aria-hidden": "true" }, h("span", { text: initial }));
+}
+
+function coverImage(url, title) {
+  if (!url) return drawnCover(title);
   const image = h("img", { class: "cover", src: url, alt: "", loading: "lazy" });
-  image.addEventListener("error", () => image.replaceWith(h("div", { class: "cover" })));
+  image.addEventListener("error", () => image.replaceWith(drawnCover(title)));
   return image;
 }
 
+// One line of facts, a row of tags, and the latest reading. Everything else
+// is on the book's own page.
 function bookRow(book) {
-  const details = [
-    book.author, book.author_nobel ? t("Nobel Prize") : null, book.pub_year, book.pages ? t("{n} pages", { n: num(book.pages) }) : null,
-    tv(book.category), tv(book.genre), sagaText(book), tv(book.language), book.country, originText(book),
-  ].filter(Boolean).join(" · ");
+  const facts = [book.author, book.pub_year, book.pages ? t("{n} pages", { n: num(book.pages) }) : null].filter(Boolean).join(" · ");
+  const tags = [tv(book.genre), sagaText(book), tv(book.language)].filter(Boolean);
   const history = readingSummary(book);
 
   const statusSelect = h("select", {
@@ -461,15 +472,19 @@ function bookRow(book) {
 
   return h("li", { class: "book", "data-id": String(book.id) },
     check,
-    h("a", { class: "cover-link", href: `#book/${book.id}`, tabIndex: -1, "aria-hidden": "true" }, coverImage(book.cover_url)),
-    h("div", {},
-      h("a", { class: "book-title", text: book.title, href: `#book/${book.id}` }),
-      book.needs_review ? h("span", { class: "review-badge", text: t("To review") }) : null,
-      h("div", { class: "book-meta", text: details }),
-      history ? h("div", { class: "book-meta", text: history }) : null,
-      book.quote ? h("div", { class: "book-quote", text: `“${book.quote}”` }) : null),
-    h("span", { class: "rating", text: book.rating ? `${formatValue(book.rating, "avg_rating")} ★` : "" }),
-    statusSelect);
+    h("a", { class: "cover-link", href: `#book/${book.id}`, tabIndex: -1, "aria-hidden": "true" }, coverImage(book.cover_url, book.title)),
+    h("div", { class: "row-main" },
+      h("div", { class: "book-line" },
+        h("a", { class: "book-title", text: book.title, href: `#book/${book.id}` }),
+        book.needs_review ? h("span", { class: "review-badge", text: t("To review") }) : null),
+      facts ? h("div", { class: "book-meta" }, facts,
+        book.author_nobel ? h("span", { class: "nobel-dot", "data-tip": t("Nobel Prize winner") }, icon("medal")) : null) : null,
+      tags.length || history ? h("div", { class: "book-tags" },
+        ...tags.map((tag) => h("span", { class: "tag", text: tag })),
+        history ? h("span", { class: "book-history", text: history }) : null) : null),
+    h("div", { class: "book-side-info" },
+      book.rating ? h("span", { class: "rating" }, icon("star"), formatValue(book.rating, "avg_rating")) : h("span", { class: "rating no-rating" }),
+      statusSelect));
 }
 
 // The statuses as options, in alphabetical order of the reader's language.
@@ -580,7 +595,7 @@ function stickerSlot(laureate, books) {
   }
   const note = book ? h("span", { class: `sticker-note status-${book.status}`, text: statusName(book.status) }) : null;
   return h(book ? "a" : "div", {
-    class: "sticker empty", ...(book ? { href: `#book/${book.id}`, "data-tip": book.title } : {}),
+    class: "sticker open", ...(book ? { href: `#book/${book.id}`, "data-tip": book.title } : {}),
     "aria-label": book ? t("{year}, {name}: “{title}”, {status}", { year: laureate.year, name: laureate.name, title: book.title, status: statusName(book.status) })
       : t("{year}, {name}: not read yet", { year: laureate.year, name: laureate.name }),
   }, h("span", { class: "sticker-year", text: String(laureate.year) }), note, caption);
@@ -727,7 +742,7 @@ function renderBookPage() {
     h("article", { class: "book-sheet" },
       h("div", { class: "book-main" },
         h("div", { class: "book-top" },
-          h("div", { class: "book-cover" }, coverImage(book.cover_url)),
+          h("div", { class: "book-cover" }, coverImage(book.cover_url, book.title)),
           h("div", { class: "book-heading" },
             saga,
             h("h2", { text: book.title }),
@@ -746,7 +761,88 @@ function renderBookPage() {
         h("section", {},
           h("h3", { class: "side-title", text: book.readings.length > 1 ? t("Readings · {n}", { n: book.readings.length }) : t("Readings") }),
           readings),
-        book.notes ? h("section", { class: "book-notes" }, h("h3", { class: "side-title", text: t("Notes") }), h("p", { text: book.notes })) : null)));
+        book.notes
+          ? h("section", { class: "book-notes" }, h("h3", { class: "side-title", text: t("Notes") }), h("p", { text: book.notes }))
+          : h("section", { class: "book-notes" }, h("h3", { class: "side-title", text: t("Notes") }),
+            h("p", { class: "muted small", text: t("No notes yet. A synopsis can help you remember what it's about.") }),
+            h("button", { type: "button", class: "secondary synopsis-button", onclick: (event) => synopsisIntoBook(book, event.currentTarget) }, icon("download"), t("Get a synopsis"))))));
+}
+
+// --- Synopses ------------------------------------------------------------------
+//
+// A short description from the catalogs, to remember what a book is about,
+// handy for the ones still pending. It goes into the book's notes.
+
+function fetchSynopsis({ title, author, ol_key: olKey }) {
+  const params = new URLSearchParams({ title });
+  if (author) params.set("author", author);
+  if (olKey) params.set("ol_key", olKey);
+  return api(`/api/lookup/synopsis?${params}`);
+}
+
+// In the edit form: the synopsis is added under any notes already there.
+// Like the saga lookup, an answer for a dialog that has since been closed or
+// opened on another book is dropped.
+let synopsisToken = 0;
+
+async function synopsisIntoForm() {
+  const status = $("#synopsis-status");
+  const title = form.elements.title.value.trim();
+  if (!title) {
+    status.textContent = t("Add a title first.");
+    return;
+  }
+  const button = $("#get-synopsis");
+  const token = ++synopsisToken;
+  button.disabled = true;
+  status.textContent = t("Looking for a synopsis…");
+  try {
+    // The catalog key only helps while the title is still the one it belongs to.
+    const base = picked || state.editingBook || {};
+    const olKey = base.ol_key && nameKey(base.title || "") === nameKey(title) ? base.ol_key : null;
+    const { synopsis, source, note } = await fetchSynopsis({ title, author: form.elements.author.value.trim(), ol_key: olKey });
+    if (token !== synopsisToken) return;
+    if (!synopsis) {
+      status.textContent = note ? t(note) : t("No synopsis found for this book. You can write one yourself.");
+      return;
+    }
+    const notes = form.elements.notes.value.trim();
+    form.elements.notes.value = notes ? `${notes}\n\n${synopsis}` : synopsis;
+    status.textContent = t("Synopsis from {source} added to the notes. Check it before saving.", { source });
+    updateWarnings();
+  } catch (error) {
+    if (token === synopsisToken) status.textContent = t("{error}. You can write one yourself.", { error: error.message });
+  } finally {
+    if (token === synopsisToken) button.disabled = false;
+  }
+}
+
+// On the book's page: saved straight into its notes, which are empty there.
+// The book is read again after the wait, so a change saved meanwhile is kept,
+// and nothing is written if notes were added in the meantime.
+async function synopsisIntoBook(book, button) {
+  button.disabled = true;
+  try {
+    const { synopsis, source, note } = await fetchSynopsis(book);
+    if (!synopsis) {
+      toast(note ? t(note) : t("No synopsis found for this book. You can write one yourself."));
+      return;
+    }
+    await refresh();
+    const current = state.books.find((item) => item.id === book.id);
+    if (!current) return;
+    if (current.notes) {
+      toast(t("This book has notes now, so the synopsis wasn't added."));
+      return;
+    }
+    await api(`/api/books/${book.id}`, "PUT", { ...current, notes: synopsis });
+    toast(t("Synopsis from {source} saved in the notes.", { source }));
+    await refresh();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // --- Book dialog -----------------------------------------------------------
@@ -845,7 +941,10 @@ function openBookDialog(book) {
   $("#readings-list").replaceChildren();
   if (book) book.readings.forEach(addReadingRow);
   sagaToken++;
+  synopsisToken++;
   $("#detect-saga").disabled = false;
+  $("#get-synopsis").disabled = false;
+  $("#synopsis-status").textContent = "";
   $("#saga-status").textContent = "";
   updateWarnings();
   $("#book-dialog").showModal();
@@ -934,7 +1033,7 @@ function resultRow(result) {
     .filter(Boolean).join(" · ");
   return h("li", {},
     h("button", { type: "button", class: "result", onclick: () => pickResult(result) },
-      coverImage(result.cover_url),
+      coverImage(result.cover_url, result.title),
       h("span", {},
         h("div", { class: "result-title", text: result.title }),
         h("div", { class: "result-meta", text: details }))));
@@ -1213,7 +1312,7 @@ function sagaCard(group) {
     },
       h("span", { class: "saga-head" },
         h("h3", { text: group.name }),
-        authors ? h("span", { class: "muted", text: authors }) : null),
+        authors ? h("span", { class: "saga-authors muted", text: authors, "data-tip": authors }) : null),
       icon("down")),
     h("div", { class: "saga-progress", role: "img", "aria-label": readCount },
       h("div", { class: "saga-progress-bar", style: `width:${(group.read / total) * 100}%` })),
@@ -1453,7 +1552,7 @@ function drawDashboard() {
 
   const grid = $("#widgets");
   if (!state.widgets.length) {
-    grid.replaceChildren(h("div", { class: "empty card full", text: t("No charts yet. Use “Add chart” to build your dashboard.") }));
+    grid.replaceChildren(h("div", { class: "empty card full", text: t("No charts to show.") }));
     return;
   }
   // The daily tracker needs one year. With Any year it steps aside, and the
@@ -1544,9 +1643,15 @@ function widgetCard(widget) {
     drawDashboard();
   };
   // The charts are fixed. The only control is seeing the numbers as a table.
+  // Books left out for missing data are counted quietly beside the title.
+  const missing = data.excluded > 0 && !["calendar", "people"].includes(data.kind)
+    ? h("span", { class: "missing-badge", tabIndex: 0, "data-tip": t(data.excluded === 1 ? "1 book isn't shown because of missing data." : "{n} books aren't shown because of missing data.", { n: num(data.excluded) }) },
+      t("{n} without data", { n: num(data.excluded) }))
+    : null;
   return h("article", { class: `card chart-card ${layoutClass(widget)}`, id: `widget-${widget.id}` },
     h("div", { class: "card-head" },
       h("h3", { text: title }),
+      missing,
       h("div", { class: "card-actions" },
         iconButton(showingTable ? "chart" : "table", t(showingTable ? "Show as chart" : "Show as table"), toggleTable))),
     h("div", { class: "card-body" }),
@@ -1555,10 +1660,7 @@ function widgetCard(widget) {
 
 function cardNote(data) {
   if (["calendar", "people"].includes(data.kind)) return null;
-  if (data.kind === "groups") {
-    if (!data.excluded) return null;
-    return h("p", { class: "card-note", text: t(data.excluded === 1 ? "1 book isn't shown because of missing data." : "{n} books aren't shown because of missing data.", { n: num(data.excluded) }) });
-  }
+  if (data.kind === "groups") return null;
   if (data.kind === "values") {
     return h("p", { class: "card-note", text: t("Each measure has its own scale, so compare the two bars within a row.") });
   }
@@ -1570,9 +1672,7 @@ function cardNote(data) {
   if (data.kind === "category" && data.rows.length > TOP_BARS) {
     notes.push(t("Top {n} of {total}. The table shows all.", { n: TOP_BARS, total: data.rows.length }));
   }
-  if (data.excluded > 0) {
-    notes.push(t(data.excluded === 1 ? "1 book isn't shown because of missing data." : "{n} books aren't shown because of missing data.", { n: num(data.excluded) }));
-  }
+
   return notes.length ? h("p", { class: "card-note", text: notes.join(" ") }) : null;
 }
 
@@ -2039,10 +2139,14 @@ function stackChart(data) {
       return element;
     })),
     h("span", { class: "pile-label", text: tv(group.label), "data-tip": tv(group.label) })));
-  // Long names in narrow columns are slanted, so they stay whole.
+  // Long names in narrow columns are slanted, so they stay whole. The room
+  // below and to the left follows the longest and the first name.
   const slanted = piles.length > 8;
-  return h("div", { class: `stack-chart${slanted ? " slanted" : ""}` },
-    h("div", { class: "piles", style: `grid-template-columns:repeat(${piles.length}, minmax(0, 1fr))`, role: "img", "aria-label": t("Each book is a slab in its group's pile. Use the Table button for the numbers.") }, ...piles),
+  const names = groups.map((group) => tv(group.label).length);
+  const below = slanted ? Math.min(150, Math.round(Math.max(...names) * 4.3) + 14) : 0;
+  const before = slanted ? Math.min(130, Math.round(names[0] * 5)) : 0;
+  return h("div", { class: `stack-chart${slanted ? " slanted" : ""}`, style: slanted ? `padding-left:${before}px` : "" },
+    h("div", { class: "piles", style: `grid-template-columns:repeat(${piles.length}, minmax(0, 1fr));${slanted ? `margin-bottom:${below}px` : ""}`, role: "img", "aria-label": t("Each book is a slab in its group's pile. Use the Table button for the numbers.") }, ...piles),
     formatLegend(books.map((book) => book.format)));
 }
 
@@ -2156,8 +2260,10 @@ function heatChart(data, width) {
         x: left + digits * cell + 0.5, y: y + 0.5, width: cell - 1, height: cell - 1,
       });
       if (books.length) {
+        // The year's books as a list, one per line, with the author when known.
         const lines = () => [h("strong", { text: `${year} · ${t(books.length === 1 ? "1 book" : "{n} books", { n: num(books.length) })}` }),
-          ...books.slice(0, 6).map((book) => book.title), books.length > 6 ? t("and {n} more", { n: num(books.length - 6) }) : null].filter(Boolean);
+          h("ul", { class: "tip-list" }, ...books.slice(0, 8).map((book) => h("li", { text: book.author ? `${book.title} · ${book.author}` : book.title }))),
+          books.length > 8 ? h("span", { class: "tip-more", text: t("and {n} more", { n: num(books.length - 8) }) }) : null].filter(Boolean);
         square.addEventListener("pointermove", (event) => showTipContent(event.clientX, event.clientY, lines()));
         square.addEventListener("pointerleave", hideTip);
         if (books.length === 1) square.addEventListener("click", () => goToBook(books[0]));
@@ -3187,6 +3293,7 @@ function wire() {
   $("#delete-book").addEventListener("click", deleteBook);
   $("#add-reading").addEventListener("click", () => { addReadingRow(); updateWarnings(); });
   $("#detect-saga").addEventListener("click", () => detectSaga(false));
+  $("#get-synopsis").addEventListener("click", synopsisIntoForm);
   form.addEventListener("input", updateWarnings);
   form.addEventListener("change", updateWarnings);
 

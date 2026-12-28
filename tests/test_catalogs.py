@@ -2,6 +2,7 @@
 import json
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest import mock
@@ -241,6 +242,92 @@ class SettingsOverHttp(unittest.TestCase):
             self.request("/api/lookup/search?q=example")
         self.assertEqual(search.call_args[0][1]["google_books_key"], KEY)
         self.assertEqual(search.call_args[0][1]["search_language"], "English")
+
+
+class Synopses(unittest.TestCase):
+    def test_plain_text_from_html_and_markdown(self):
+        text = catalog.plain_synopsis("<p>An <b>invented</b> story &amp; more.</p><br>See *[Example](https://example.org)*."
+                                      "\n\n----------\nAlso contained in: something")
+        self.assertEqual(text, "An invented story & more.\n\nSee Example.")
+
+    def test_long_text_is_cut_at_a_word(self):
+        text = catalog.plain_synopsis("word " * 1000)
+        self.assertLessEqual(len(text), catalog.SYNOPSIS_LIMIT + 1)
+        self.assertTrue(text.endswith("…"))
+
+    def test_google_first_with_a_key_then_open_library(self):
+        with mock.patch.object(catalog, "_google_synopsis", return_value=None), \
+                mock.patch.object(catalog, "_open_library_synopsis", return_value="From the other one."):
+            found = catalog.book_synopsis("Example title", "Author B", None, {"google_books_key": "k"})
+        self.assertEqual(found, {"synopsis": "From the other one.", "source": "Open Library", "note": None})
+
+    def test_refused_key_falls_back(self):
+        with mock.patch.object(catalog, "_google_synopsis", side_effect=catalog.KeyRejected("no")), \
+                mock.patch.object(catalog, "_open_library_synopsis", return_value="Text."):
+            found = catalog.book_synopsis("Example title", settings={"google_books_key": "k"})
+        self.assertEqual(found["source"], "Open Library")
+        self.assertIn("refused your key", found["note"])
+
+    def test_nothing_found_is_not_an_error(self):
+        with mock.patch.object(catalog, "_open_library_synopsis", return_value=None):
+            self.assertEqual(catalog.book_synopsis("Example title"), {"synopsis": None, "source": None, "note": None})
+
+    def test_unreachable_everywhere_is_an_error(self):
+        with mock.patch.object(catalog, "_open_library_synopsis", side_effect=catalog.CatalogError("down")):
+            with self.assertRaises(catalog.CatalogError):
+                catalog.book_synopsis("Example title")
+
+
+class SynopsisMatching(unittest.TestCase):
+    def test_titles_must_be_the_same_apart_from_a_subtitle(self):
+        self.assertTrue(catalog.same_title("Example title", "Example title: a novel"))
+        self.assertTrue(catalog.same_title("Example title (a novel)", "Example title"))
+        self.assertFalse(catalog.same_title("It", "It Ends with Us"))
+        self.assertFalse(catalog.same_title("¿?", "Anything at all"))
+
+    def test_escaped_brackets_and_lone_asterisks_stay(self):
+        self.assertEqual(catalog.plain_synopsis("If a &lt; b and c &gt; d, 5 * 3 is **big**."),
+                         "If a < b and c > d, 5 * 3 is big.")
+
+    def test_another_authors_book_is_not_taken(self):
+        answers = [{"docs": [{"key": "/works/OL3W", "title": "Example title", "author_name": ["Someone Else"]}]}]
+        with mock.patch.object(catalog, "_get_json", side_effect=answers):
+            self.assertIsNone(catalog._open_library_synopsis("Example title", "Author B", None))
+
+    def test_google_skips_a_book_with_another_title(self):
+        payload = {"items": [{"volumeInfo": {"title": "Example title and more", "description": "Wrong."}},
+                             {"volumeInfo": {"title": "Example title", "description": "Right."}}]}
+        with mock.patch.object(catalog, "_get_json", return_value=payload):
+            self.assertEqual(catalog._google_synopsis("Example title", None, "", "k"), "Right.")
+
+    def test_another_books_synopsis_is_not_taken(self):
+        answers = [{"docs": [{"key": "/works/OL1W", "title": "Something else"}]}]
+        with mock.patch.object(catalog, "_get_json", side_effect=answers):
+            self.assertIsNone(catalog._open_library_synopsis("Example title", "Author B", None))
+
+    def test_matching_title_is_used(self):
+        answers = [{"docs": [{"key": "/works/OL2W", "title": "Example title: a novel"}]},
+                   {"description": {"value": "An invented story."}}]
+        with mock.patch.object(catalog, "_get_json", side_effect=answers):
+            self.assertEqual(catalog._open_library_synopsis("Example title", "Author B", None), "An invented story.")
+
+
+class SynopsisOverHttp(unittest.TestCase):
+    # The same server as above, without running its tests a second time.
+    setUp = SettingsOverHttp.setUp
+    request = SettingsOverHttp.request
+
+    def test_a_title_is_required(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request("/api/lookup/synopsis?author=Author+B")
+        self.assertEqual(caught.exception.code, 400)
+
+    def test_the_lookup_gets_the_book_and_the_settings(self):
+        found = {"synopsis": "An invented story.", "source": "Open Library", "note": None}
+        with mock.patch.object(catalog, "book_synopsis", return_value=found) as lookup:
+            answer = json.loads(self.request("/api/lookup/synopsis?title=Example+title&author=Author+B&ol_key=%2Fworks%2FOL2W"))
+        self.assertEqual(answer, found)
+        self.assertEqual(lookup.call_args[0][:3], ("Example title", "Author B", "/works/OL2W"))
 
 
 if __name__ == "__main__":

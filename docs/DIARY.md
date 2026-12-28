@@ -4,16 +4,15 @@ Updated with the `diary` skill (`/diary`). New sessions load "Pick up here" and 
 
 ## Pick up here
 
-_Last updated: 2026-12-02, branch `develop`._
+_Last updated: 2026-12-28, branch `develop`._
 
-- **Next step:** have the user try the new dashboard, the language button and the Nobel mark (restart the server and reload). The real library is at schema 12; the next start upgrades it to 15: the final dashboard layout and the table for the challenges' lists (backup `data/books.db.v12.bak` first). Also show the new Challenges page. Then ask whether to commit. Release to `main` only when asked.
-- Committed on `develop`, not pushed: Settings and catalogs (schema 11) and key protection (`913a712`). Uncommitted: the redesign in `static/` only, no server changes. All 233 tests pass. `main` matches GitHub at `6f45362`.
-- The real library is now at schema 11 (backups up to `data/books.db.v10.bak`). `data/dev.db` is still at schema 6 and upgrades on its next `--dev` start. Nothing backs the library up before a bulk delete. Restart any server after a Python change.
-- The user saved their Google Books key in the real library on 2026-12-02 (search language Spanish, Spain's agency on). One test search with it returned 10 results with pages, so the key works. It is stored as plain text in `data/books.db` (ignored by git). Never print it.
-- Spain's ISBN agency is read from its public web pages (no API), with a session cookie. If searches from it stop finding anything, its page layout probably changed: see `parse_spain_results` in `catalog.py`.
+- **Next step:** ask the user how the release feels in daily use: the dashboard, the Spanish interface, book pages and the Nobel album. Then the open questions under Pending.
+- Committed on `develop` on 2026-12-28, not pushed: the visual review, one set of format colors and the synopsis lookup. Next feature: a book recommender, being designed with the user.
+- Released on 2026-12-03: `main` is `e79623c`, a local `--no-ff` merge of `develop` (`e7751f1`). Both match GitHub. All tests pass.
+- The real library upgrades to schema 15 the next time the production server starts (backup first). If a server from before is still running, it must be stopped first (Ctrl+C), or the new one can't take port 8000.
+- Before that push the audit found a stand-in phrase that is also a title in the user's library. The three unpushed commits were rewritten with "La ventana", with the user's approval, and the local copies of the old commits were deleted. When picking stand-ins, check them against the library first.
 - **The GitHub repo is public.** Never push without explicit approval for that specific push, and run the `audit` skill first. No Claude attribution in commits or pull requests.
-- Headless screenshots freeze entry animations, so open dialogs and lists look faded. Add `--force-prefers-reduced-motion` to see them as they really are.
-- Charts must be checked in a browser: headless Google Chrome (`--screenshot`, with `--blink-settings=preferredColorScheme=0` for dark) against a throwaway server and database. To script clicks, serve a test page from the same origin through a small proxy in the scratchpad. Run the dataviz validator with `python3`.
+- Charts must be checked in a browser: headless Google Chrome against a throwaway server and database, with `--force-prefers-reduced-motion` so dialogs aren't caught mid-animation. Test with made-up data shaped like the real library (167 books, 1856 to 2026), not just a few books. Run the dataviz validator with `python3`.
 
 ## Pending
 
@@ -34,7 +33,7 @@ _Last updated: 2026-12-02, branch `develop`._
 
 - The interface is in English or Spanish, chosen with the EN/ES button or in Settings and saved in the browser. Code, data and server stay in English: `static/i18n.js` translates sentences (`t()`) and stored values (`tv()`), with the user's genre names (Costumbrismo, Intriga, Divulgación, Historia, Cuentos). Country names stay as Wikidata gives them, in English.
 - Dashboard as the user asked on 2026-12-02, fixed (schema 13 sets it, `DASHBOARD_LAYOUT`): charts can't be added, moved, edited or removed; each card only offers its table view. Filters sit beside the page title and the totals are one compact strip. Layout on six columns: the daily tracker in a tall column on the left (hidden with Any year, the rest closes up); genre piles; language and format donuts; length piles in 100-page steps; decades as columns of squares, one per book; years as a grid with a row per century and a column per year, darker with more books (future years not drawn); people who gave or recommended books; the world map. The tracker is squared paper with warm tones from the page's palette taking turns per reading, a bold outline around each reading and fine lines between its days. Books are drawn square-cornered and flat: no circles or rounded slabs. Readings only show with Any year. New totals: Nobel authors (distinct) and average days to read a book (start and finish both counted).
-- Charts that draw each book color it by format, always with a legend: Paper brick (`#a8452f` light, `#d6775c` dark), Ebook ink blue (`#2d679c`, `#5f93d6`), Audiobook green. The user asked for a red and blue that suit the page. They pass the validator only with secondary encoding (CVD 6–8). An olive green was tried and failed against the brick.
+- Charts that draw each book color it by format, always with a legend: Paper brick `#a8452f`, Ebook ink blue `#2d679c`, Audiobook green `#1f8a62`, the same in light and dark at the user's request (2026-12-03), and the same three for languages. On the dark surface they're under 3:1, so every chart keeps its legend and table view. The user asked for a red and blue that suit the page. They pass the validator only with secondary encoding (CVD 6–8). An olive green was tried and failed against the brick.
 - Challenges page (`#challenges`). First challenge: a book by every Nobel laureate in Literature, as a sticker album, one slot per laureate in year order with year and name; a read book by that author sticks its cover (or a drawn cover with the title), a pending or reading one is marked in the slot. The list comes from the Nobel Prize's own API (api.nobelprize.org, no key), kept 30 days in `reference_lists` (schema 15). Authors match by name ignoring accents and middle names.
 
 - Every `<select>` becomes a searchable dropdown (`enhanceSelect` in `static/app.js`), at the user's request. The real select stays hidden as the source of truth, so forms, `select.value = …` and change events work as before, and selects added later are enhanced automatically. Write new dropdowns as plain `<select>`.
@@ -75,6 +74,28 @@ _Last updated: 2026-12-02, branch `develop`._
 - `author_nobel` is unknown (NULL) until the author is looked up, which is different from 0 (no prize). Any Nobel counts, not only Literature, and the user can correct the checkbox.
 
 ## Log
+
+### 2026-12-07: Code review of the synopsis lookup
+
+- The user ran /code-review on the uncommitted work. It found 9 issues, mostly in the synopsis lookup, and the review agent fixed them in the working tree: stricter title matching (`catalog.same_title`, subtitles allowed, "It" no longer matches "It Ends with Us", titles with no letters match nothing) plus an author check; a refused Google key now comes back as a `note`; tags are stripped before entities are decoded; a stale answer is dropped when the edit dialog has moved to another book (`synopsisToken`); the book page saves into the current copy of the book and never over notes added meanwhile; the Open Library key is only used while the title still matches; tests moved above `__main__` and a `SynopsisOverHttp` test added.
+- Verified after the agent: 262 tests pass, the privacy check passes, and both buttons clicked through in headless Chrome with a public classic (the page saves the synopsis; the form adds it under an existing note). Not committed.
+- Note: the scratchpad was cleared between sessions, so test helpers (the proxy, made-up databases) may need recreating.
+
+### 2026-12-03: Year list, one set of colors, synopses
+
+- The publication-year chart's hover label lists that year's books one per line, with their authors (up to 8, then "and N more").
+- Format and language colors are the light ones in dark mode too, as the user asked. Validator: passes, with a contrast warning on the dark surface covered by legends and tables.
+- "Get a synopsis" (my reading of the user's "bring the notes from somewhere", for pending books): in the edit form beside Notes, added under any notes; on a book's page when it has no notes, saved straight in. Google Books first when there's a key, then Open Library, only for a result whose title matches, cleaned of HTML and Markdown and cut at 2000 characters. `catalog.book_synopsis`, `/api/lookup/synopsis`.
+- Verified: tests (8 new), a real synopsis for a public classic, nothing for a made-up title, and headless Chrome screenshots. Not committed.
+
+### 2026-12-03: Visual review of every page
+
+- At the user's request, a review of every page with a made-up library shaped like the real one, in desktop and phone width (phone views shot through a 390px iframe, because headless Chrome won't make a window that narrow, and with a longer time budget so the dashboard finishes loading).
+- Library rows: title, one line of author, year and pages (with a Nobel medal), then tags for genre, saga and language and the latest reading; rating with a star and the status on the right, below the text on phones. Books without a cover get a drawn one: the initial on a warm tone picked from the title.
+- Charts: "N books aren't shown" moved from a note under each chart to a small "N without data" badge beside the title, explained on hover. Room for slanted genre names is computed from the names, so they no longer run into the legend on phones. Even spacing between cards.
+- Sagas: authors always on their own line. Stale "Add chart" wording removed.
+- Bugs found and fixed: library rows twice as tall because two new classes clashed with existing ones (`book-main` from the book page, `empty` from the empty state, which also styled the album's open slots). Renamed to `row-main`, `no-rating` and `sticker open`. Check for class clashes before naming new ones.
+- Verified: tests, every sentence translated, screenshots in light and dark. Not committed.
 
 ### 2026-12-02: Warmer red and blue, and the Nobel challenge
 

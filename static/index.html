@@ -276,7 +276,14 @@
       </div>
       <!-- Optional, so no placeholder: they aren't highlighted when empty. -->
       <label class="wide">Most relevant phrase <textarea name="quote" rows="2"></textarea></label>
-      <label class="wide">Notes <textarea name="notes" rows="2"></textarea></label>
+      <div class="wide notes-field">
+        <div class="notes-head">
+          <label for="notes-input">Notes</label>
+          <button type="button" id="get-synopsis" class="ghost link-button"><span data-icon="download"></span>Get a synopsis</button>
+        </div>
+        <textarea id="notes-input" name="notes" rows="3"></textarea>
+        <p id="synopsis-status" class="muted saga-status-line" role="status"></p>
+      </div>
       <div id="form-warnings" class="form-warnings wide" role="status" hidden></div>
       <p id="form-error" class="error wide" role="alert" hidden></p>
       <div class="form-actions wide">

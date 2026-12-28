@@ -294,6 +294,126 @@ def spain_details(spain_id):
     return parse_spain_details(_spain_page(SPAIN_DETAIL + "?" + query))
 
 
+# --- Synopses ---------------------------------------------------------------------
+
+SYNOPSIS_LIMIT = 2000
+
+
+def plain_synopsis(text):
+    """A catalog's description as plain text: no HTML, no Markdown marks, no trailing notes."""
+    text = re.sub(r"(?i)<br\s*/?>|</p>", "\n", text or "")
+    # Tags go before entities are decoded, so an escaped "&lt;" in the text stays.
+    text = html.unescape(re.sub(r"<[^>]+>", "", text))
+    # Open Library adds notes after a line of dashes, and Markdown links and marks.
+    text = re.split(r"\n\s*-{4,}", text)[0]
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[\d+\]:\s*\S+", "", text)
+    # Only paired emphasis marks go, so a lone asterisk in the text stays.
+    text = re.sub(r"(\*\*|__)(\S.*?)\1", r"\2", text)
+    text = re.sub(r"(?<![\w*])\*(\S[^*\n]*?)\*(?![\w*])", r"\1", text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if len(text) > SYNOPSIS_LIMIT:
+        text = text[:SYNOPSIS_LIMIT].rsplit(" ", 1)[0] + "…"
+    return text or None
+
+
+def _main_title(title):
+    """A title without its subtitle: what comes before a colon, bracket or dash."""
+    return re.split(r"\s*[:(\[–—]|\s-\s|\.\s", title or "", maxsplit=1)[0]
+
+
+def same_title(wanted, found):
+    """Whether a catalog's title is the book's, allowing a subtitle on either side.
+
+    Only the words of the title, so "It" doesn't match "It Ends with Us".
+    """
+    wanted_words, found_words = _words(wanted), _words(found)
+    if not wanted_words or not found_words:
+        return False
+    return (wanted_words == found_words
+            or _words(_main_title(found)) == wanted_words
+            or _words(_main_title(wanted)) == found_words)
+
+
+def _same_author(wanted, authors):
+    """Whether one of a catalog's authors shares a name with the book's. Unknown counts as yes."""
+    wanted_words = set(_words(wanted))
+    if not wanted_words or not authors:
+        return True
+    return any(wanted_words & set(_words(name)) for name in authors)
+
+
+def _open_library_synopsis(title, author, ol_key):
+    if not (ol_key and re.fullmatch(r"/works/OL\d+W", ol_key)):
+        found = _get_json("https://openlibrary.org/search.json",
+                          {"q": " ".join(filter(None, [title, author])), "limit": 5, "fields": "key,title,author_name"})
+        # Only a result with the same title and author counts, so another book's synopsis never slips in.
+        docs = [doc for doc in found.get("docs", [])
+                if same_title(title, doc.get("title")) and _same_author(author, doc.get("author_name"))]
+        ol_key = docs[0].get("key") if docs else None
+        if not (ol_key and re.fullmatch(r"/works/OL\d+W", ol_key)):
+            return None
+    work = _get_json("https://openlibrary.org" + ol_key + ".json", {})
+    description = work.get("description")
+    if isinstance(description, dict):
+        description = description.get("value")
+    return plain_synopsis(description)
+
+
+def _google_synopsis(title, author, language, key):
+    query = 'intitle:"{}"'.format(title.replace('"', ""))
+    if author:
+        query += ' inauthor:"{}"'.format(author.replace('"', ""))
+    params = {"q": query, "maxResults": 5, "printType": "books",
+              "fields": "items(volumeInfo(title,authors,description))", "key": key}
+    if language in LANGUAGE_CODES:
+        params["langRestrict"] = LANGUAGE_CODES[language]
+    try:
+        payload = _get_json(GOOGLE_BOOKS_URL, params)
+    except CatalogError as error:
+        if re.search(r"HTTP Error (400|403|429)", str(error)):
+            raise KeyRejected("Google Books refused the key")
+        raise
+    for item in payload.get("items", []):
+        info = item.get("volumeInfo", {})
+        if not (same_title(title, info.get("title")) and _same_author(author, info.get("authors"))):
+            continue
+        text = plain_synopsis(info.get("description"))
+        if text:
+            return text
+    return None
+
+
+def book_synopsis(title, author=None, ol_key=None, settings=None):
+    """A short description of a book, from Google Books when there is a key, else Open Library.
+
+    Returns the text, where it came from and a note for the reader (a refused
+    key, say), with None for the first two when nobody has one.
+    """
+    settings = settings or {}
+    tries = []
+    if settings.get("google_books_key"):
+        tries.append(("Google Books", lambda: _google_synopsis(title, author, settings.get("search_language") or "", settings["google_books_key"])))
+    tries.append(("Open Library", lambda: _open_library_synopsis(title, author, ol_key)))
+    failures, note = 0, None
+    for source, fetch in tries:
+        try:
+            text = fetch()
+        except KeyRejected:
+            failures += 1
+            note = "Google Books refused your key. Check it in Settings."
+            continue
+        except CatalogError:
+            failures += 1
+            continue
+        if text:
+            return {"synopsis": text, "source": source, "note": note}
+    if failures == len(tries):
+        raise CatalogError("No catalog could be reached")
+    return {"synopsis": None, "source": None, "note": note}
+
+
 # --- Searching every catalog at once ------------------------------------------------
 
 def _result_key(result):
