@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import catalog
 import kobo
+import recommend
 import store
 
 ROOT = Path(__file__).resolve().parent
@@ -47,6 +49,20 @@ def _synopsis(conn, query):
         raise BadRequest("A title is required")
     return catalog.book_synopsis(title, query.get("author", "").strip() or None,
                                  query.get("ol_key", "").strip() or None, store.catalog_settings(conn))
+
+
+def _free_copies(conn, query):
+    """Kept for 30 days, so opening a page again doesn't ask Open Library again."""
+    titles = [query.get(name, "").strip() for name in ("title", "original_title")]
+    author = query.get("author", "").strip()
+    if not titles[0]:
+        raise BadRequest("A title is required")
+    key = "free:" + store.title_key("|".join(titles + [author]))
+    saved = store.reference_list(conn, key)
+    if saved and not saved["stale"]:
+        return saved["items"]
+    links = catalog.free_copies(titles, author, query.get("ol_key", "").strip() or None)
+    return store.save_reference_list(conn, key, links)["items"]
 
 
 def _spain_details(conn, query):
@@ -103,6 +119,38 @@ def _nobel_challenge(conn, query):
     return dict(store.save_reference_list(conn, "nobel_literature", laureates), cached=False)
 
 
+# One request to Claude at a time, so a second tab or click doesn't spend the plan twice.
+_recommending = threading.Lock()
+
+
+def _recommendations(conn, query=None):
+    return {
+        "suggestions": store.suggestions(conn, "new"),
+        "dismissed": store.suggestions(conn, "dismissed"),
+        "taste": store.taste(conn),
+        "available": recommend.claude_path() is not None,
+    }
+
+
+def _settings(settings):
+    return dict(settings, claude_installed=recommend.claude_path() is not None)
+
+
+def _recommend(conn, body):
+    if not store.suggestions_on(conn):
+        raise BadRequest("Suggestions are turned off. You can turn them on in Settings.")
+    request = recommend.clean_request(body)
+    if not _recommending.acquire(blocking=False):
+        raise BadRequest("Already looking for books. Wait for that answer.")
+    try:
+        found = recommend.recommend(store.list_books(conn), store.suggestions(conn, "dismissed"),
+                                    store.taste(conn), store.catalog_settings(conn), request)
+        store.save_suggestions(conn, found)
+    finally:
+        _recommending.release()
+    return _recommendations(conn)
+
+
 def _kobo_preview(conn, query):
     try:
         return store.kobo_preview(conn, kobo.read_books())
@@ -153,12 +201,14 @@ GET_ROUTES = {
     "/api/lookup/search": _search,
     "/api/lookup/spain": _spain_details,
     "/api/lookup/synopsis": _synopsis,
-    "/api/settings": lambda conn, query: store.get_settings(conn),
+    "/api/lookup/free": _free_copies,
+    "/api/settings": lambda conn, query: _settings(store.get_settings(conn)),
     "/api/lookup/author": _author,
     "/api/lookup/saga": _saga,
     "/api/sagas/catalog": _saga_catalog,
     "/api/challenges/nobel": _nobel_challenge,
     "/api/kobo/preview": _kobo_preview,
+    "/api/recommendations": _recommendations,
 }
 POST_ROUTES = {
     "/api/books": store.create_book,
@@ -167,6 +217,10 @@ POST_ROUTES = {
     "/api/books/batch/delete": store.delete_books,
     "/api/kobo/apply": store.kobo_apply,
     "/api/widgets": store.create_widget,
+    "/api/recommendations": _recommend,
+    "/api/recommendations/keep": store.keep_suggestion,
+    "/api/recommendations/dismiss": store.dismiss_suggestion,
+    "/api/recommendations/restore": store.restore_suggestion,
 }
 BOOK_PATH = re.compile(r"^/api/books/(\d+)$")
 WIDGET_PATH = re.compile(r"^/api/widgets/(\d+)$")
@@ -219,6 +273,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(error)})
         except store.NotFound as error:
             self._json(404, {"error": str(error)})
+        except recommend.RecommendError as error:
+            self._json(502, {"error": str(error)})
         except catalog.CatalogError:
             self._json(502, {"error": "The online catalog could not be reached"})
         except Exception:
@@ -251,7 +307,10 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_put(self, conn):
         path = urlsplit(self.path).path
         if path == "/api/settings":
-            self._json(200, store.update_settings(conn, self._body()))
+            self._json(200, _settings(store.update_settings(conn, self._body())))
+            return
+        if path == "/api/recommendations/taste":
+            self._json(200, store.set_taste(conn, self._body()))
             return
         if path == "/api/widgets/order":
             self._json(200, _reorder(conn, self._body()))
@@ -291,6 +350,12 @@ class Handler(BaseHTTPRequestHandler):
         self._dispatch(self._handle_delete)
 
 
+class Server(ThreadingHTTPServer):
+    # The dashboard asks for about ten things at once. Python's default queue
+    # of 5 refused some of them, which left the page without charts.
+    request_queue_size = 64
+
+
 def main():
     parser = argparse.ArgumentParser(description="Book Tracker")
     parser.add_argument("--port", type=int)
@@ -307,7 +372,7 @@ def main():
     conn.close()
 
     Handler.db_path = db_path
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = Server(("127.0.0.1", port), Handler)
     label = "Book Tracker (development)" if args.dev else "Book Tracker"
     print("{} is running at http://localhost:{}".format(label, port))
     print("Press Ctrl+C to stop.")

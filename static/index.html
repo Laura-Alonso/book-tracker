@@ -20,6 +20,7 @@
         <a href="#library" data-view="library">Library</a>
         <a href="#sagas" data-view="sagas">Sagas</a>
         <a href="#challenges" data-view="challenges">Challenges</a>
+        <a href="#suggestions" data-view="suggestions" hidden>What to read</a>
       </nav>
       <div class="topbar-actions">
         <button id="sync-kobo" class="secondary"><span data-icon="sync"></span><span class="label">Sync Kobo</span></button>
@@ -40,20 +41,29 @@
           <p class="muted">Every book you have read, are reading or want to read.</p>
         </div>
       </header>
-      <div class="toolbar">
-        <div id="status-tabs" class="tabs" role="group" aria-label="Filter by status"></div>
-        <input id="lib-query" type="search" placeholder="Filter by title, author or saga" aria-label="Filter by title, author or saga">
-        <select id="lib-sort" aria-label="Sort books">
-          <option value="author">Author</option>
-          <option value="added" selected>Recently added</option>
-          <option value="finished">Recently finished</option>
-          <option value="title">Title</option>
-        </select>
+      <div id="status-tabs" class="line-tabs" role="group" aria-label="Filter by status"></div>
+      <div class="lib-bar">
+        <label class="lib-search"><span data-icon="search"></span><input id="lib-query" type="search" placeholder="Search by title, author or saga" aria-label="Search by title, author or saga"></label>
+        <div class="lib-order">
+          <label>Sort by
+            <select id="lib-sort">
+              <option value="author">Author</option>
+              <option value="recent" selected>Date</option>
+              <option value="pages">Length</option>
+              <option value="year">Publication year</option>
+              <option value="rating">Rating</option>
+              <option value="title">Title</option>
+            </select>
+          </label>
+          <button type="button" id="lib-direction" class="icon-button"><span data-icon="up"></span></button>
+        </div>
+        <button type="button" id="lib-open-filters" class="lib-open-filters"><span data-icon="filter"></span><span id="lib-filter-label">Filter</span></button>
       </div>
+      <div id="lib-applied" class="lib-applied" role="group" aria-label="Filters in use" hidden></div>
       <div class="lib-head">
         <!-- Selects only the books in the current view. -->
         <label class="select-all"><input id="select-all" type="checkbox"> Select all</label>
-        <p id="lib-summary" class="muted"></p>
+        <p id="lib-summary" class="muted" role="status"></p>
       </div>
       <div id="selection-bar" class="selection-bar" role="region" aria-label="Selected books" hidden>
         <span id="selection-count" role="status"></span>
@@ -66,11 +76,12 @@
     </section>
 
     <section id="dashboard" hidden>
-      <header class="page-head dashboard-head">
+      <header class="page-head">
         <div>
           <h2>Dashboard</h2>
           <p class="muted">Your reading at a glance.</p>
         </div>
+      </header>
         <div class="filters" role="group" aria-label="Filters">
           <label>Finished in <select id="f-year"></select></label>
           <label>Status <select id="f-status"></select></label>
@@ -78,7 +89,6 @@
           <label>Genre <select id="f-genre"></select></label>
           <label>Country <select id="f-country"></select></label>
         </div>
-      </header>
       <div id="kpis" class="kpis"></div>
       <div id="widgets" class="widgets"></div>
     </section>
@@ -91,6 +101,31 @@
         </div>
       </header>
       <div id="challenge-list"></div>
+    </section>
+
+    <section id="suggestions" hidden>
+      <header class="page-head">
+        <div>
+          <h2>What to read</h2>
+          <p class="muted">Suggestions from Claude, for whatever you feel like.</p>
+        </div>
+      </header>
+      <form id="rec-form" class="card rec-form" novalidate>
+        <div id="rec-modes" class="rec-modes" role="group" aria-label="What kind of suggestions?"></div>
+        <div class="rec-fields">
+          <label id="rec-book-field" class="rec-cell" hidden>Which book? <select id="rec-book"></select></label>
+          <div class="rec-cell"><span id="rec-genre-label">Genre</span><button type="button" id="rec-genres" class="combo-button" aria-haspopup="dialog" aria-labelledby="rec-genre-label rec-genres"></button></div>
+          <div class="rec-cell"><span id="rec-length-label">Length</span><button type="button" id="rec-lengths" class="combo-button" aria-haspopup="dialog" aria-labelledby="rec-length-label rec-lengths"></button></div>
+        </div>
+        <label class="rec-cell rec-mood">What do you feel like now? <textarea name="mood" rows="2" maxlength="300" placeholder="Something short and gripping, for example"></textarea></label>
+        <p id="rec-error" class="error" role="alert" hidden></p>
+        <div class="rec-foot">
+          <p id="rec-privacy" class="muted small"></p>
+          <button type="submit" class="primary" id="rec-ask">Suggest books</button>
+        </div>
+      </form>
+      <div id="rec-wait" class="card rec-wait" role="status" hidden></div>
+      <div id="rec-results"></div>
     </section>
 
     <section id="book" hidden>
@@ -110,6 +145,37 @@
     </section>
 
   </main>
+
+  <dialog id="filter-sheet" class="sheet" aria-labelledby="filter-title">
+    <div class="dialog-head">
+      <h2 id="filter-title">Filter</h2>
+      <button type="button" id="filter-close" class="icon-button" aria-label="Close" data-tip="Close"><span data-icon="close"></span></button>
+    </div>
+    <div class="sheet-body filter-body">
+      <details open>
+        <summary>Date</summary>
+        <p class="muted small">When you started the book, or added it if it's pending.</p>
+        <div class="filter-range">
+          <label>From <input id="lib-from" type="date" min="1900-01-01"></label>
+          <label>To <input id="lib-to" type="date" min="1900-01-01"></label>
+        </div>
+      </details>
+      <details open>
+        <summary>Rating</summary>
+        <div class="filter-range">
+          <label>From <input id="lib-min" type="number" min="1" max="5" step="0.1" placeholder="1"></label>
+          <label>To <input id="lib-max" type="number" min="1" max="5" step="0.1" placeholder="5"></label>
+        </div>
+      </details>
+      <details open><summary>Genre</summary><div id="lib-genres"></div></details>
+      <details open><summary>Language</summary><div id="lib-languages"></div></details>
+      <details open><summary>Format</summary><div id="lib-formats"></div></details>
+    </div>
+    <div class="sheet-foot">
+      <button type="button" id="lib-clear" class="secondary">Clear all</button>
+      <button type="button" id="filter-done" class="primary"></button>
+    </div>
+  </dialog>
 
   <dialog id="settings-sheet" class="sheet" aria-labelledby="settings-title">
     <div class="dialog-head">
@@ -133,6 +199,17 @@
             <label><input type="radio" name="language" value="es"> Español</label>
           </fieldset>
           <p class="muted hint">Saved in this browser only. The language button in the top bar switches it too.</p>
+        </section>
+
+        <section class="settings-group">
+          <h3>What to read</h3>
+          <label class="check source">
+            <input type="checkbox" id="suggestions-on">
+            <span><strong>Book suggestions from Claude</strong>
+              <span class="muted">Optional. Adds the What to read page. It uses Claude Code on this computer, with your own account and plan.</span></span>
+          </label>
+          <p class="muted hint">Turning it on sends nothing. Only the button on that page does, and it says what Claude gets.</p>
+          <p id="claude-missing" class="muted hint" hidden>Claude Code isn't installed on this computer. Install it and sign in to use this.</p>
         </section>
 
         <section class="settings-group">
@@ -277,11 +354,15 @@
       <!-- Optional, so no placeholder: they aren't highlighted when empty. -->
       <label class="wide">Most relevant phrase <textarea name="quote" rows="2"></textarea></label>
       <div class="wide notes-field">
+        <div class="notes-head"><label for="notes-input">Notes</label></div>
+        <textarea id="notes-input" name="notes" rows="3"></textarea>
+      </div>
+      <div class="wide notes-field">
         <div class="notes-head">
-          <label for="notes-input">Notes</label>
+          <label for="synopsis-input">Synopsis</label>
           <button type="button" id="get-synopsis" class="ghost link-button"><span data-icon="download"></span>Get a synopsis</button>
         </div>
-        <textarea id="notes-input" name="notes" rows="3"></textarea>
+        <textarea id="synopsis-input" name="synopsis" rows="3"></textarea>
         <p id="synopsis-status" class="muted saga-status-line" role="status"></p>
       </div>
       <div id="form-warnings" class="form-warnings wide" role="status" hidden></div>

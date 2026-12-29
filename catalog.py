@@ -336,7 +336,7 @@ def same_title(wanted, found):
             or _words(_main_title(wanted)) == found_words)
 
 
-def _same_author(wanted, authors):
+def same_author(wanted, authors):
     """Whether one of a catalog's authors shares a name with the book's. Unknown counts as yes."""
     wanted_words = set(_words(wanted))
     if not wanted_words or not authors:
@@ -350,7 +350,7 @@ def _open_library_synopsis(title, author, ol_key):
                           {"q": " ".join(filter(None, [title, author])), "limit": 5, "fields": "key,title,author_name"})
         # Only a result with the same title and author counts, so another book's synopsis never slips in.
         docs = [doc for doc in found.get("docs", [])
-                if same_title(title, doc.get("title")) and _same_author(author, doc.get("author_name"))]
+                if same_title(title, doc.get("title")) and same_author(author, doc.get("author_name"))]
         ol_key = docs[0].get("key") if docs else None
         if not (ol_key and re.fullmatch(r"/works/OL\d+W", ol_key)):
             return None
@@ -377,7 +377,7 @@ def _google_synopsis(title, author, language, key):
         raise
     for item in payload.get("items", []):
         info = item.get("volumeInfo", {})
-        if not (same_title(title, info.get("title")) and _same_author(author, info.get("authors"))):
+        if not (same_title(title, info.get("title")) and same_author(author, info.get("authors"))):
             continue
         text = plain_synopsis(info.get("description"))
         if text:
@@ -412,6 +412,39 @@ def book_synopsis(title, author=None, ol_key=None, settings=None):
     if failures == len(tries):
         raise CatalogError("No catalog could be reached")
     return {"synopsis": None, "source": None, "note": note}
+
+
+# --- Free copies --------------------------------------------------------------------
+
+FREE_FIELDS = "key,title,author_name,ebook_access,id_project_gutenberg,id_standard_ebooks"
+
+
+def free_copies(titles, author, ol_key=None):
+    """Links to this very book where it can be read free and legally. Often none.
+
+    Open Library knows its own copies and those of two libraries of classics.
+    """
+    queries = [{"q": "key:" + ol_key}] if ol_key and re.fullmatch(r"/works/OL\d+W", ol_key) else []
+    queries += [{"title": title, "author": author} if author else {"title": title}
+                for title in dict.fromkeys(filter(None, titles))]
+    for query in queries:
+        found = _get_json("https://openlibrary.org/search.json", dict(query, limit=5, fields=FREE_FIELDS))
+        links = {}
+        for doc in found.get("docs", []):
+            if "q" not in query and not (any(same_title(title, doc.get("title")) for title in titles if title)
+                                         and same_author(author, doc.get("author_name"))):
+                continue
+            for number in doc.get("id_project_gutenberg") or []:
+                if re.fullmatch(r"\d+", str(number)):
+                    links.setdefault("Project Gutenberg", "https://www.gutenberg.org/ebooks/{}".format(number))
+            for path in doc.get("id_standard_ebooks") or []:
+                if re.fullmatch(r"[a-z0-9_-]+(/[a-z0-9_-]+)+", str(path)):
+                    links.setdefault("Standard Ebooks", "https://standardebooks.org/ebooks/{}".format(path))
+            if doc.get("ebook_access") in ("public", "borrowable") and re.fullmatch(r"/works/OL\d+W", doc.get("key") or ""):
+                links.setdefault("Open Library", "https://openlibrary.org" + doc["key"])
+        if links:
+            return [{"name": name, "url": url} for name, url in links.items()]
+    return []
 
 
 # --- Searching every catalog at once ------------------------------------------------

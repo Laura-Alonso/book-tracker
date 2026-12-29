@@ -46,6 +46,11 @@ class BatchStatus(unittest.TestCase):
         self.assertEqual(self.dates(self.no_dates), [])
         self.assertEqual(self.book(self.started)["status"], "read")
 
+    def test_rereading_a_book_read_without_dates_keeps_the_past_reading(self):
+        undated = store.create_book(self.conn, {"title": "Book U", "status": "read", "readings": [{"format": "Paper"}]})["id"]
+        store.set_status_of_books(self.conn, {"ids": [undated], "status": "reading"})
+        self.assertCountEqual(self.dates(undated), [(None, None), (date.today().isoformat(), None)])
+
     def test_reading_starts_a_reading_today_when_none_is_open(self):
         store.set_status_of_books(self.conn, {"ids": [self.no_dates, self.finished], "status": "reading"})
         today = date.today().isoformat()

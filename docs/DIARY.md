@@ -4,20 +4,24 @@ Updated with the `diary` skill (`/diary`). New sessions load "Pick up here" and 
 
 ## Pick up here
 
-_Last updated: 2026-12-28, branch `develop`._
+_Last updated: 2026-12-29, branch `develop`._
 
-- **Next step:** ask the user how the release feels in daily use: the dashboard, the Spanish interface, book pages and the Nobel album. Then the open questions under Pending.
-- Committed on `develop` on 2026-12-28, not pushed: the visual review, one set of format colors and the synopsis lookup. Next feature: a book recommender, being designed with the user.
-- Released on 2026-12-03: `main` is `e79623c`, a local `--no-ff` merge of `develop` (`e7751f1`). Both match GitHub. All tests pass.
-- The real library upgrades to schema 15 the next time the production server starts (backup first). If a server from before is still running, it must be stopped first (Ctrl+C), or the new one can't take port 8000.
-- Before that push the audit found a stand-in phrase that is also a title in the user's library. The three unpushed commits were rewritten with "La ventana", with the user's approval, and the local copies of the old commits were deleted. When picking stand-ins, check them against the library first.
-- **The GitHub repo is public.** Never push without explicit approval for that specific push, and run the `audit` skill first. No Claude attribution in commits or pull requests.
-- Charts must be checked in a browser: headless Google Chrome against a throwaway server and database, with `--force-prefers-reduced-motion` so dialogs aren't caught mid-animation. Test with made-up data shaped like the real library (167 books, 1856 to 2026), not just a few books. Run the dataviz validator with `python3`.
+- **Next step:** ask the user whether searching for books works again. On 2026-12-29 it didn't, maybe because of their slow connection, and they asked to be asked again. Then ask how the new look, the library filters and the first real suggestions feel, and whether to release to `main`.
+- Committed on `develop` on 2026-12-29 and approved for push to `develop`: the visual review, book suggestions (off by default, turned on in Settings), the synopsis in its own field, library sorting and filters, compact cards, and warnings before losing or overwriting changes. All 307 tests pass.
+- `main` is `e79623c`, released on 2026-12-03. It has none of the above.
+- The real library is at schema 18. After a change to a Python file, the user must stop the server (Ctrl+C), start it again and reload the page.
+- **The GitHub repo is public.** Never push without explicit approval for that specific push, and run the `audit` skill first. No Claude attribution in commits or pull requests. Check stand-in titles in tests and docs against the library first.
+- Check the interface in headless Google Chrome against a throwaway server and database, with `--force-prefers-reduced-motion`. For charts, use made-up data shaped like the real library (167 books, 1856 to 2026) and run the dataviz validator with `python3`.
 
 ## Pending
 
 **Open questions**
 
+- [ ] Does searching for books work again? It failed for the user on 2026-12-29, perhaps because of a slow connection. Not investigated yet. The user asked to be asked again next time.
+- [ ] Does the compact card look feel right, and are the charts clear now? The user said the filter panel is perfect.
+- [ ] Are the suggestions good with the real library, and is the mix of 3 safe and 3 to explore right?
+- [ ] eBiblio was taken out because it can't be linked to one book. Bring it back once the user has looked into library cards?
+- [ ] How does the 2026-12-03 release feel in daily use: dashboard, Spanish interface, book pages, Nobel album?
 - [ ] What should the comparison charts look like instead? The user dislikes the current ones, but hasn't said why yet.
 - [ ] Does the reading-room look work for the user? It follows Drawer A of the "Reading Room Chart Styles" demo, but the demo's stacked-slab and shelf-of-spines charts were not added as new chart types. Existing charts were restyled instead. Offer them if the user wants more.
 
@@ -31,8 +35,20 @@ _Last updated: 2026-12-28, branch `develop`._
 
 ## Decisions
 
+- Suggestions come from Claude through the Claude Code program on the reader's computer, using their own plan, chosen by the user because they expect 5 or 6 uses a month. No API key: `ask_claude` removes `ANTHROPIC_API_KEY` so nothing is billed apart. It runs with no tools, in an empty folder, with no saved session, and only when the button is pressed.
+- What is sent, agreed with the user on 2026-12-28: title, author, genre, language, rating, finish date and notes of read books, only title and author of the rest, dismissed suggestions, and the taste text once corrected. Never phrases, places, or who gave a book. A missing rating means the user forgot, so it counts as neither good nor bad.
+- Every suggestion is checked against the catalogs, because Claude can make books up. Not found means dropped. If the catalogs can't be reached it is shown as Not checked. Anything already in the library is left out. "I'm interested" adds it as Pending with type and genre empty, because the user always chooses them.
+- "Where to get it" shows Amazon and Casa del Libro, as the user asked, opened on a search for that title and author, and a free copy only when Open Library knows one of that very book (Open Library, Project Gutenberg, Standard Ebooks), at the user's request. Answers are kept 30 days in `reference_lists`. Only legal sources.
+- Suggestions have four modes: reading history, like one book, trends and surprise. Prize winners was removed at the user's request (2026-12-29). Only the first sends the library and only the second sends one book. The others send none, and only trends can search the web, so the reader's books can never end up in a search. Known books are taken out locally. Genres and lengths allow several. No language choice, because the user picks the edition when buying.
+- Look of every page, settled with the user on 2026-12-29 after a flat, straight-cornered version felt too square and too big: like Data Studio, white cards on a tinted page, a touch of rounding (`--radius` 8px, controls 6px), a soft shadow and compact sizes. Drawn books and covers stay square. Every dashboard row fills the full width and its cards end on the same line, so a new chart must not leave a gap (`AREAS` in `static/app.js`). The rules are at the end of `static/style.css`.
+- What to read is off by default and turned on in Settings (`suggestions` in the `settings` table), at the user's request (2026-12-29): even people with Claude may not want it. While off, the page is hidden and the server refuses to ask Claude. Each reader uses their own Claude Code and plan. The README explains it.
+- The synopsis from the catalogs has its own field (`books.synopsis`, schema 18) and never touches the notes, at the user's request (2026-12-29). Notes are the reader's own. The recommender doesn't send the synopsis.
+- Marking a book as read never fills in a finish date, at the user's request (2026-12-29), because the date of adding it was being taken for the date of reading it. Every reading of a Read book counts as finished even without dates, so its format, place and reading count in the charts, but it belongs to no year.
+- Library filters and sorting follow clothing shops, as the user asked: one row with search, Sort by and a Filter button. Sort by picks one field (author, date, length, publication year, rating, title) and an arrow beside it switches ascending and descending, like BigQuery's columns, as the user asked. Filter opens a side panel with counts and "See N books". Filters in use show as removable tags. Books without the value sorted by always go last. Genres and lengths in What to read are dropdowns with checkboxes, because the user found loose buttons untidy.
+- The user didn't want the card for rating unrated books, so it was removed.
+- In the library, "recent" means when a book was last started, or added if it's pending, as the user defined it. Without a start date the finish date is used, and books with no dates go last. The date range uses the same date.
 - The interface is in English or Spanish, chosen with the EN/ES button or in Settings and saved in the browser. Code, data and server stay in English: `static/i18n.js` translates sentences (`t()`) and stored values (`tv()`), with the user's genre names (Costumbrismo, Intriga, Divulgación, Historia, Cuentos). Country names stay as Wikidata gives them, in English.
-- Dashboard as the user asked on 2026-12-02, fixed (schema 13 sets it, `DASHBOARD_LAYOUT`): charts can't be added, moved, edited or removed; each card only offers its table view. Filters sit beside the page title and the totals are one compact strip. Layout on six columns: the daily tracker in a tall column on the left (hidden with Any year, the rest closes up); genre piles; language and format donuts; length piles in 100-page steps; decades as columns of squares, one per book; years as a grid with a row per century and a column per year, darker with more books (future years not drawn); people who gave or recommended books; the world map. The tracker is squared paper with warm tones from the page's palette taking turns per reading, a bold outline around each reading and fine lines between its days. Books are drawn square-cornered and flat: no circles or rounded slabs. Readings only show with Any year. New totals: Nobel authors (distinct) and average days to read a book (start and finish both counted).
+- Dashboard as the user asked on 2026-12-02, fixed (schema 13 sets it, `DASHBOARD_LAYOUT`): charts can't be added, moved, edited or removed; each card only offers its table view. Filters and totals are two rows of equal cells under the title. Layout on twelve columns: the daily tracker in a tall column on the left (hidden with Any year, the rest closes up); genres as a line each with a block per book, so the names read straight; language and format donuts; length piles in 100-page steps; decades as columns of squares, one per book; years as a grid with a row per century and a column per year, darker with more books (future years not drawn); people who gave or recommended books; the world map. The tracker is squared paper with warm tones from the page's palette taking turns per reading, a bold outline around each reading and fine lines between its days. Books are drawn square-cornered and flat: no circles or rounded slabs. Readings only show with Any year. New totals: Nobel authors (distinct) and average days to read a book (start and finish both counted).
 - Charts that draw each book color it by format, always with a legend: Paper brick `#a8452f`, Ebook ink blue `#2d679c`, Audiobook green `#1f8a62`, the same in light and dark at the user's request (2026-12-03), and the same three for languages. On the dark surface they're under 3:1, so every chart keeps its legend and table view. The user asked for a red and blue that suit the page. They pass the validator only with secondary encoding (CVD 6–8). An olive green was tried and failed against the brick.
 - Challenges page (`#challenges`). First challenge: a book by every Nobel laureate in Literature, as a sticker album, one slot per laureate in year order with year and name; a read book by that author sticks its cover (or a drawn cover with the title), a pending or reading one is marked in the slot. The list comes from the Nobel Prize's own API (api.nobelprize.org, no key), kept 30 days in `reference_lists` (schema 15). Authors match by name ignoring accents and middle names.
 
@@ -74,6 +90,49 @@ _Last updated: 2026-12-28, branch `develop`._
 - `author_nobel` is unknown (NULL) until the author is looked up, which is different from 0 (no prize). Any Nobel counts, not only Literature, and the user can correct the checkbox.
 
 ## Log
+
+### 2026-12-29: Suggestions are opt-in
+
+- Added the switch in Settings, a note when Claude Code isn't installed, and a README section. The rest of the README was brought up to date, and `scripts/setup.sh`, which couldn't be run as documented, is now executable. The user's own library starts with it off too, and earlier suggestions are kept. Not committed.
+
+### 2026-12-29: Synopsis apart from the notes, and pages that keep up
+
+- New Synopsis box in the edit form and on the book's page. Replacing one asks first. No existing notes were moved: they are all the user's own.
+- Returning to the tab brings in changes made elsewhere, unless a dialog or panel is open. Saving a form opened before a change elsewhere asks before overwriting, because saving writes every field and would undo it. Leaving the form with unsaved changes (X, Escape) asks too. Closing or reloading the tab shows the browser's own warning, the only one browsers allow there, so it is the one exception to nothing native.
+- Verified: 306 tests, the schema 18 upgrade on a temporary copy of the library, and real-time clicks in headless Chrome. With `--virtual-time-budget`, dialogs don't deliver their close event, so test those in real time. Not committed.
+
+### 2026-12-29: Finish dates that were never real
+
+- At the user's request, cleared the finish date of the readings in the real library that had no start date and finished in 2026. All shared the day of one bulk change. Nothing else changed, and a copy from before is kept in `data/` (`books.db.before-clearing-dates.bak`).
+- Marking as read, in the list or the form, now leaves the finish date empty. Rereading a book read without dates starts a new reading and keeps the past one.
+- Undated readings of read books now count in the format charts and in Readings. Verified with tests (304 pass), a browser run on made-up data and read-only totals from the real library. Not committed.
+
+### 2026-12-29: Compact cards, smaller charts and a sort arrow
+
+- The user found the charts too big and unclear, and the flat look too square. Charts are about half as tall, genres are lines instead of piles with slanted names, and the map shares its row with the people.
+- Sorting is one field plus an arrow. "Popularity" was mentioned as an example, but the app has no such data, so rating is the nearest.
+- Verified with a made-up library in headless Chrome: six sort fields in both directions, filters, card edges at 1280 px, no sideways scrolling at 800, 1060 and 1280 px, phone and dark. 302 tests pass. Not committed.
+
+### 2026-12-29: Ruled look, shop-style filters and an empty dashboard fixed
+
+- Removed Prize winners from What to read. Its genres and lengths are now dropdowns with checkboxes.
+- Library: sorting by date, rating, title or author in both directions, and a filter panel with date, rating, genre, language and format.
+- All pages redrawn with shared lines. The dashboard's charts now line up: people and decades take the full width.
+- Found while checking: the dashboard sometimes loaded with no charts. The server let only 5 connections wait, and the page opens more at once, so some were refused (65 of 240 in a burst test). `Server` in `server.py` now lets 64 wait (none refused).
+- Verified with a made-up library in headless Chrome: every order, every filter, removing filters, the genre picker, card edges and no sideways scrolling from 800 to 1440 px wide, plus phone and dark screenshots. The user's real library was not opened. Not committed.
+
+### 2026-12-29: Kinds of suggestions, and sorting and ranges in the library
+
+- After trying the first version the user asked for several genres and lengths, no language, no rating card, an animated wait, links only to the book itself, Amazon and Casa del Libro, and suggestions unrelated to their reading. Added the five modes above and a clock with turning hands. Schema 17 adds `suggestions.mode`.
+- Library: sort by most recent (now the default) or by rating, and ranges of dates and ratings with a button to clear them.
+- Real requests with made-up libraries, every mode: six real books each, 17 to 35 seconds, and 65 to 80 when searching the web. They showed three problems, now fixed: Claude sometimes padded a short list with made-up entries (more effort, filler dropped, one more try), surprises repeated the same books (random angles), and a book with a second name in its title got past the check for known books.
+- Verified: the whole test suite, and headless Chrome clicks and screenshots. Amazon refuses automated requests, so its search link was not opened. Not committed.
+
+### 2026-12-28: Book suggestions
+
+- New page What to read: an optional "what do you feel like now", genre, length and language; three safe bets and three to explore, each with its reason; an editable taste summary; a card to rate unrated books one by one; and a list of dismissed books to bring any back. Schema 16 adds `suggestions` and `taste`.
+- Verified: the whole test suite (new tests in `tests/test_recommend.py`), one real request with a made-up library of classics (23 seconds, six real books), and headless Chrome: every button clicked through with Claude replaced, and screenshots in light, dark and phone width. That request showed catalogs giving a modern edition's year, so Claude's year of first publication now comes first.
+- Before this, the earlier uncommitted work was committed as `13fd384`. The recommender itself is not committed.
 
 ### 2026-12-07: Code review of the synopsis lookup
 

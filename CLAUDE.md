@@ -17,6 +17,7 @@ scripts/setup.sh            # once per clone, turns on the git hooks
 - `server.py`: HTTP routes, bound to localhost only. It refuses other Host headers and non-JSON writes.
 - `store.py`: SQLite schema, validation and dashboard statistics.
 - `catalog.py`: Open Library and Wikidata lookups.
+- `recommend.py`: book suggestions from Claude, by running the Claude Code program with no tools. `history_line` lists the only fields that may be sent: ask the user before adding one.
 - `kobo.py`: reads titles and status from a Kobo over USB. It must never write to the device.
 - `places.py` and `static/world.json`: country names, continents and map outlines. Rebuild the map file with `python3 -B scripts/build_world_map.py`, which downloads public-domain Natural Earth data.
 - `static/`: the interface in plain JavaScript. Page content is set with `textContent`, because book titles come from outside.

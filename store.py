@@ -28,13 +28,14 @@ NO_ORIGIN = "none"
 ORIGINS = ("gift", "recommendation", NO_ORIGIN)
 FORMATS = ("Paper", "Ebook", "Audiobook")
 MAX_READINGS = 100
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 18
 SAGA_CATALOG_DAYS = 30
 
 BOOK_COLUMNS = (
     "title", "author", "status", "pages", "category", "genre", "language",
     "country", "author_nobel", "pub_year", "rating", "origin", "origin_detail",
-    "isbn", "cover_url", "ol_key", "quote", "notes", "saga", "saga_number",
+    "isbn", "cover_url", "ol_key", "quote", "notes", "synopsis",
+    "saga", "saga_number",
 )
 
 # The tables below describe schema version 2. New databases are created at
@@ -229,6 +230,55 @@ PRAGMA user_version = 15;
 COMMIT;
 """
 
+# Book suggestions. The last ones asked for are "new", and dismissed ones are
+# kept so they never come back. taste has at most one row: what the reader
+# seems to enjoy, with edited = 1 once they correct it themselves.
+MIGRATE_15_TO_16 = """
+BEGIN;
+CREATE TABLE IF NOT EXISTS suggestions (
+    id         INTEGER PRIMARY KEY,
+    status     TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'dismissed')),
+    kind       TEXT NOT NULL CHECK (kind IN ('safe', 'explore')),
+    title      TEXT NOT NULL,
+    original_title TEXT,
+    author     TEXT NOT NULL,
+    reason     TEXT,
+    genre      TEXT,
+    pages      INTEGER,
+    pub_year   INTEGER,
+    cover_url  TEXT,
+    ol_key     TEXT,
+    checked    INTEGER NOT NULL,
+    created_on TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS taste (
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    text   TEXT NOT NULL,
+    edited INTEGER NOT NULL
+);
+PRAGMA user_version = 16;
+COMMIT;
+"""
+
+
+def _add_suggestion_mode(conn):
+    """Version 17: what each suggestion was asked for, like trends or a surprise."""
+    with conn:
+        columns = [row["name"] for row in conn.execute("PRAGMA table_info(suggestions)")]
+        if "mode" not in columns:
+            conn.execute("ALTER TABLE suggestions ADD COLUMN mode TEXT NOT NULL DEFAULT 'taste'")
+        conn.execute("PRAGMA user_version = 17")
+
+
+def _add_synopsis(conn):
+    """Version 18: a catalog's synopsis has its own place, apart from the reader's notes."""
+    with conn:
+        columns = [row["name"] for row in conn.execute("PRAGMA table_info(books)")]
+        if "synopsis" not in columns:
+            conn.execute("ALTER TABLE books ADD COLUMN synopsis TEXT")
+        conn.execute("PRAGMA user_version = 18")
+
+
 # The dashboard the user asked for on 2026-12-02, fixed: charts can't be
 # added, moved or edited. Versions 12 to 14 put these in place. Each is
 # (kind, dimension, metric).
@@ -364,17 +414,18 @@ METRICS = {
 }
 
 # One row per finished reading, or one row for a book with none finished yet.
+# Every reading of a Read book is finished, even when nobody knows the date.
 SLICE = """
 WITH slice AS (
-    SELECT b.*, r.started_on, r.finished_on, r.place, r.format
+    SELECT b.*, r.started_on, r.finished_on, r.place, r.format, 1 AS finished
     FROM books b JOIN readings r ON r.book_id = b.id
-    WHERE r.finished_on IS NOT NULL
+    WHERE r.finished_on IS NOT NULL OR b.status = 'read'
     UNION ALL
-    SELECT b.*, NULL, NULL, NULL, NULL
+    SELECT b.*, NULL, NULL, NULL, NULL, 0
     FROM books b
     WHERE NOT EXISTS (
         SELECT 1 FROM readings r
-        WHERE r.book_id = b.id AND r.finished_on IS NOT NULL
+        WHERE r.book_id = b.id AND (r.finished_on IS NOT NULL OR b.status = 'read')
     )
 )
 """
@@ -459,6 +510,15 @@ def init_db(conn):
         version = 14
     if version == 14:
         conn.executescript(MIGRATE_14_TO_15)
+        version = 15
+    if version == 15:
+        conn.executescript(MIGRATE_15_TO_16)
+        version = 16
+    if version == 16:
+        _add_suggestion_mode(conn)
+        version = 17
+    if version == 17:
+        _add_synopsis(conn)
 
 
 def backup_if_upgrading(path):
@@ -629,7 +689,7 @@ def clean_book(data):
         "author_nobel": _flag(data, "author_nobel"),
         "origin": _choice(data, "origin", ORIGINS, "origin"),
     }
-    for field in ("author", "country", "origin_detail", "isbn", "cover_url", "ol_key", "quote", "notes"):
+    for field in ("author", "country", "origin_detail", "isbn", "cover_url", "ol_key", "quote", "notes", "synopsis"):
         book[field] = _text(data, field)
     if book["origin"] == NO_ORIGIN:
         book["origin_detail"] = NO_ORIGIN
@@ -807,7 +867,9 @@ def _readings_for_status(book, status, finished_on):
         elif not readings:
             readings.append({"finished_on": finished_on})
     # Going back to Reading on a finished book starts a re-read.
-    if status == "reading" and not unfinished:
+    # So does a book read at an unknown date: its undated reading is a past one.
+    past = book["status"] == "read" and unfinished and not unfinished["started_on"]
+    if status == "reading" and (not unfinished or past):
         readings.append({"started_on": date.today().isoformat()})
     # Pending keeps every date: they are a record of past readings.
     return readings
@@ -993,6 +1055,90 @@ def save_saga_catalog(conn, name, data):
     return dict(data, fetched_at=fetched, stale=False)
 
 
+# --- Suggestions ------------------------------------------------------------
+
+SUGGESTION_COLUMNS = ("mode", "kind", "title", "original_title", "author", "reason", "genre",
+                      "pages", "pub_year", "cover_url", "ol_key", "checked")
+TASTE_LIMIT = 1500
+
+
+def suggestions(conn, status):
+    rows = conn.execute("SELECT * FROM suggestions WHERE status = ? ORDER BY id", (status,))
+    return [dict(row, checked=bool(row["checked"])) for row in rows]
+
+
+def taste(conn):
+    row = conn.execute("SELECT text, edited FROM taste").fetchone()
+    return {"text": row["text"], "edited": bool(row["edited"])} if row else {"text": "", "edited": False}
+
+
+def save_suggestions(conn, found):
+    """Replace the last suggestions. A taste summary the reader corrected is kept."""
+    today = date.today().isoformat()
+    marks = ", ".join("?" for _ in SUGGESTION_COLUMNS)
+    with conn:
+        conn.execute("DELETE FROM suggestions WHERE status = 'new'")
+        conn.executemany(
+            "INSERT INTO suggestions ({}, created_on) VALUES ({}, ?)".format(", ".join(SUGGESTION_COLUMNS), marks),
+            [[item.get(column) for column in SUGGESTION_COLUMNS] + [today] for item in found["books"]],
+        )
+        if found.get("taste"):
+            conn.execute(
+                "INSERT INTO taste (id, text, edited) VALUES (1, ?, 0)"
+                " ON CONFLICT(id) DO UPDATE SET text = excluded.text WHERE edited = 0",
+                (found["taste"],),
+            )
+
+
+def set_taste(conn, data):
+    """The reader's own correction. Empty text goes back to Claude's next summary."""
+    text = data.get("text") if isinstance(data, dict) else None
+    if not isinstance(text, str) or len(text.strip()) > TASTE_LIMIT:
+        raise ValidationError("Describe your taste in at most {} characters".format(TASTE_LIMIT))
+    with conn:
+        conn.execute("DELETE FROM taste")
+        if text.strip():
+            conn.execute("INSERT INTO taste (id, text, edited) VALUES (1, ?, 1)", (text.strip(),))
+    return taste(conn)
+
+
+def _suggestion(conn, data):
+    number = data.get("id") if isinstance(data, dict) else None
+    if not isinstance(number, int) or isinstance(number, bool):
+        raise ValidationError("Expected a suggestion id")
+    row = conn.execute("SELECT * FROM suggestions WHERE id = ?", (number,)).fetchone()
+    if row is None:
+        raise NotFound("Suggestion not found")
+    return row
+
+
+def keep_suggestion(conn, data):
+    """Add a suggestion to the library as Pending.
+
+    Its type and genre stay empty, because the user always chooses them.
+    """
+    row = _suggestion(conn, data)
+    book = {field: row[field] for field in ("title", "author", "pages", "pub_year", "cover_url", "ol_key")}
+    if book["pub_year"] is not None and not 0 <= book["pub_year"] <= date.today().year:
+        book["pub_year"] = None
+    # Not committed yet: create_book saves both changes together.
+    conn.execute("DELETE FROM suggestions WHERE id = ?", (row["id"],))
+    return create_book(conn, dict(book, status="pending"))
+
+
+def dismiss_suggestion(conn, data):
+    with conn:
+        conn.execute("UPDATE suggestions SET status = 'dismissed' WHERE id = ?", (_suggestion(conn, data)["id"],))
+    return {"ok": True}
+
+
+def restore_suggestion(conn, data):
+    """Undo a dismissal, so the book is shown again and can be suggested again."""
+    with conn:
+        conn.execute("UPDATE suggestions SET status = 'new' WHERE id = ?", (_suggestion(conn, data)["id"],))
+    return {"ok": True}
+
+
 # --- Widgets --------------------------------------------------------------
 
 WIDGET_KINDS = ("chart", "years", "values", "calendar", "stack", "donut", "split", "shelf", "dots", "people", "heat")
@@ -1165,7 +1311,7 @@ def stats(conn, dimension, metric, filters):
     query = SLICE + """
         SELECT key, {m} AS value FROM (
             SELECT {d} AS key, id, MAX(pages) AS pages, MAX(rating) AS rating,
-                   COUNT(finished_on) AS reads
+                   SUM(finished) AS reads
             FROM slice WHERE {w} GROUP BY key, id
         )
         GROUP BY key
@@ -1207,7 +1353,7 @@ def summary(conn, filters, extra=None):
                COUNT(DISTINCT CASE WHEN nobel = 1 THEN author END) AS nobel_authors
         FROM (
             SELECT id, MAX(pages) AS pages, MAX(rating) AS rating,
-                   COUNT(finished_on) AS reads, MAX(author) AS author, MAX(author_nobel) AS nobel
+                   SUM(finished) AS reads, MAX(author) AS author, MAX(author_nobel) AS nobel
             FROM slice WHERE """ + where + """ GROUP BY id
         )
         """,
@@ -1278,8 +1424,9 @@ def book_groups(conn, dimension, filters):
     rows = conn.execute(SLICE + """
         SELECT {d} AS key, id, MAX(title) AS title, MAX(author) AS author, MAX(pages) AS pages,
                MAX(rating) AS rating, MAX(pub_year) AS pub_year, MAX(finished_on) AS finished_on,
-               (SELECT format FROM readings r WHERE r.book_id = slice.id AND r.finished_on IS NOT NULL
-                ORDER BY r.finished_on DESC LIMIT 1) AS format
+               (SELECT format FROM readings r WHERE r.book_id = slice.id
+                  AND (r.finished_on IS NOT NULL OR slice.status = 'read')
+                ORDER BY r.finished_on DESC, r.id DESC LIMIT 1) AS format
         FROM slice WHERE {w} GROUP BY key, id
         ORDER BY MAX(finished_on), MAX(title)
     """.format(d=dim.sql, w=where), params).fetchall()
@@ -1364,8 +1511,9 @@ def compare_values(conn, dimension, values, filters):
 
 # --- Settings ---------------------------------------------------------------
 
-# search_language: "" means any language. spain_isbn: "1" or "0".
-SETTING_DEFAULTS = {"search_language": "", "spain_isbn": "1", "google_books_key": ""}
+# search_language: "" means any language. spain_isbn and suggestions: "1" or "0".
+# Suggestions use the reader's Claude plan, so they stay off until asked for.
+SETTING_DEFAULTS = {"search_language": "", "spain_isbn": "1", "google_books_key": "", "suggestions": "0"}
 GOOGLE_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,100}")
 
 
@@ -1384,6 +1532,10 @@ def catalog_settings(conn):
     }
 
 
+def suggestions_on(conn):
+    return _stored_settings(conn)["suggestions"] == "1"
+
+
 def get_settings(conn):
     """Settings for the page. The key itself is never sent back, only its last characters."""
     saved = _stored_settings(conn)
@@ -1391,6 +1543,7 @@ def get_settings(conn):
     return {
         "search_language": saved["search_language"],
         "spain_isbn": saved["spain_isbn"] == "1",
+        "suggestions": saved["suggestions"] == "1",
         "google_books_key_set": bool(key),
         "google_books_key_end": key[-4:] if key else None,
         "languages": list(LANGUAGES),
@@ -1407,10 +1560,11 @@ def update_settings(conn, data):
         if language not in ("",) + LANGUAGES:
             raise ValidationError("Unknown search language")
         changes["search_language"] = language
-    if "spain_isbn" in data:
-        if not isinstance(data["spain_isbn"], bool):
-            raise ValidationError("spain_isbn must be true or false")
-        changes["spain_isbn"] = "1" if data["spain_isbn"] else "0"
+    for switch in ("spain_isbn", "suggestions"):
+        if switch in data:
+            if not isinstance(data[switch], bool):
+                raise ValidationError("{} must be true or false".format(switch))
+            changes[switch] = "1" if data[switch] else "0"
     if "google_books_key" in data:
         key = data["google_books_key"]
         if key is not None and not isinstance(key, str):
@@ -1436,6 +1590,7 @@ def meta(conn):
         return [row[0] for row in conn.execute(sql)]
 
     return {
+        "suggestions_on": suggestions_on(conn),
         "statuses": list(STATUSES),
         "categories": list(CATEGORIES),
         "formats": list(FORMATS),

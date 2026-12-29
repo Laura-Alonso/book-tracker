@@ -11,7 +11,9 @@ const state = {
   mapViews: new Map(),
   libStatus: "all",
   libQuery: "",
-  libSort: "added",
+  libSort: { field: "recent", down: true },
+  libRange: { from: "", to: "", min: "", max: "" },
+  libPicked: { genre: new Set(), language: new Set(), format: new Set() },
   // Ids of the checked books. Always a subset of the books in view.
   selected: new Set(),
   visibleIds: [],
@@ -97,6 +99,8 @@ const ICONS = {
   warning: ["M12 4l9 16H3z", "M12 10v4.5", "M12 17.2v.3"],
   calendar: ["M4 6h16v14H4z", "M4 10.5h16", "M8.5 3.5v5", "M15.5 3.5v5"],
   download: ["M12 4v11", "M7 10.5l5 5 5-5", "M5 20h14"],
+  filter: ["M4 7h9", "M17 7h3", "M4 17h3", "M11 17h9", "M15 4.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4z", "M9 14.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4z"],
+  up: ["M12 19V5", "M6 11l6-6 6 6"],
   back: ["M19 12H5", "M11 6l-6 6 6 6"],
   medal: ["M12 9.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11z", "M12 12.3l.9 1.8 2 .3-1.45 1.4.35 2-1.8-.95-1.8.95.35-2-1.45-1.4 2-.3z", "M8.5 10.5L6 3.5h4l2 4.5", "M15.5 10.5L18 3.5h-4l-1.1 2.5"],
   star: ["M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4.1-4 5.7-.8z"],
@@ -122,7 +126,7 @@ function iconButton(name, label, onclick, extra = {}) {
 //
 // Replaces the browser's own confirm box. Resolves true only when confirmed.
 
-function askConfirm({ title, message, items = [], confirmLabel = t("OK"), danger = false }) {
+function askConfirm({ title, message, items = [], confirmLabel = t("OK"), cancelLabel = t("Cancel"), danger = false }) {
   const dialog = $("#confirm-dialog");
   $("#confirm-title").textContent = title;
   $("#confirm-message").textContent = message;
@@ -132,6 +136,7 @@ function askConfirm({ title, message, items = [], confirmLabel = t("OK"), danger
   const ok = $("#confirm-ok");
   ok.textContent = confirmLabel;
   ok.className = danger ? "primary danger-fill" : "primary";
+  $("#confirm-cancel").textContent = cancelLabel;
   dialog.returnValue = "";
   dialog.showModal();
   $("#confirm-cancel").focus();
@@ -191,12 +196,13 @@ function metricUnit(value, metric) {
 
 // --- Navigation ------------------------------------------------------------
 
-const VIEWS = ["dashboard", "library", "sagas", "challenges", "book"];
+const VIEWS = ["dashboard", "library", "sagas", "challenges", "suggestions", "book"];
 
 // The dashboard is the home page. A book's own page is #book/<id>.
 function currentView() {
   const view = location.hash.slice(1);
   if (/^book\/\d+$/.test(view)) return "book";
+  if (view === "suggestions" && !(state.meta && state.meta.suggestions_on)) return "dashboard";
   return VIEWS.includes(view) && view !== "book" ? view : "dashboard";
 }
 
@@ -211,11 +217,13 @@ function showView() {
   document.querySelectorAll("nav a").forEach((link) => {
     link.classList.toggle("active", link.dataset.view === section);
   });
+  $('nav a[data-view="suggestions"]').hidden = !(state.meta && state.meta.suggestions_on);
   if (view !== "book") document.title = "Book Tracker";
   if (view === "dashboard") loadDashboard();
   else if (view === "sagas") renderSagas();
   else if (view === "book") renderBookPage();
   else if (view === "challenges") renderChallenges();
+  else if (view === "suggestions") renderSuggestions();
   else renderLibrary();
 }
 
@@ -232,24 +240,153 @@ function fillDatalists() {
     ...byLabel(state.meta.languages.map((value) => ({ value, label: tv(value) }))).map(({ value, label }) => h("option", { value, text: label })));
 }
 
+// Coming back to the tab brings in what changed elsewhere, like in another tab.
+// The page is only drawn again if something did change, and never under an open
+// dialog or panel, so nothing being written is lost.
+async function refreshIfChanged() {
+  const busy = () => document.hidden || !state.meta || recsAsking || openFloat || document.querySelector("dialog[open]");
+  if (busy()) return;
+  try {
+    const [books, meta] = await Promise.all([api("/api/books"), api("/api/meta")]);
+    if (busy() || JSON.stringify([books, meta]) === JSON.stringify([state.books, state.meta])) return;
+    [state.books, state.meta] = [books, meta];
+    fillDatalists();
+    fillFilterOptions();
+    showView();
+  } catch {
+    // The app may be closed. The next action says so.
+  }
+}
+
 // --- Library ---------------------------------------------------------------
 
-const SORTERS = {
-  added: () => 0,
-  finished: (a, b) => (b.finished_on || "").localeCompare(a.finished_on || ""),
-  title: (a, b) => a.title.localeCompare(b.title),
-  author: (a, b) => (a.author || "").localeCompare(b.author || ""),
+// When a book was last started, or added if it's pending. A book with no start
+// date counts from when it was finished, and one with no dates has none.
+function recentDate(book) {
+  if (book.status === "pending") return book.created_at.slice(0, 10);
+  const latest = (field) => book.readings.map((reading) => reading[field] || "").sort().pop() || "";
+  return latest("started_on") || latest("finished_on");
+}
+
+// Dates and ratings are ranges with either end open. A book without the date
+// or rating asked about is left out.
+function inRanges(book) {
+  const { from, to, min, max } = state.libRange;
+  const date = from || to ? recentDate(book) : "";
+  if ((from || to) && (!date || (from && date < from) || (to && date > to))) return false;
+  if ((min || max) && (!book.rating || (min && book.rating < Number(min)) || (max && book.rating > Number(max)))) return false;
+  return true;
+}
+
+// What each filter in the panel looks at. A book can have been read in several formats.
+const FACETS = {
+  genre: (book) => [book.genre],
+  language: (book) => [book.language],
+  format: (book) => book.readings.map((reading) => reading.format),
 };
+
+function matchesPicked(book) {
+  return Object.entries(FACETS).every(([key, valuesOf]) => {
+    const picked = state.libPicked[key];
+    return !picked.size || valuesOf(book).some((value) => picked.has(value));
+  });
+}
+
+const SORT_KEYS = {
+  recent: recentDate,
+  rating: (book) => book.rating || "",
+  title: (book) => book.title,
+  author: (book) => book.author || "",
+  pages: (book) => book.pages || "",
+  year: (book) => book.pub_year || "",
+};
+// Where each order starts: names from A, the rest from the latest or largest.
+const SORT_DOWN_FIRST = ["recent", "rating", "pages", "year"];
+
+// Books without the value asked about go last in both directions.
+function sortBooks(books, { field, down }) {
+  const keyOf = SORT_KEYS[field];
+  const compare = (a, b) => (typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b)));
+  return [...books].sort((a, b) => {
+    const [first, second] = [keyOf(a), keyOf(b)];
+    if (first === "" || second === "") return (first === "") - (second === "");
+    return down ? compare(second, first) : compare(first, second);
+  });
+}
+
+// A list of choices to tick, several at once. Used by the library's filter
+// panel and by the suggestions form.
+function checkList(options, picked, onchange) {
+  return h("div", { class: "check-list" }, ...options.map(({ value, label, count }) =>
+    h("label", {},
+      h("input", { type: "checkbox", checked: picked.has(value), onchange: (event) => {
+        if (event.target.checked) picked.add(value);
+        else picked.delete(value);
+        onchange();
+      } }),
+      h("span", { text: label }),
+      count === undefined ? null : h("span", { class: "check-count", text: num(count) }))));
+}
+
+function drawFilterSheet() {
+  const books = state.books.filter(inCurrentTab);
+  for (const [key, id] of [["genre", "#lib-genres"], ["language", "#lib-languages"], ["format", "#lib-formats"]]) {
+    const counts = new Map();
+    for (const book of books) for (const value of new Set(FACETS[key](book))) if (value) counts.set(value, (counts.get(value) || 0) + 1);
+    // One ticked before stays in the list, so it can be unticked.
+    for (const value of state.libPicked[key]) if (!counts.has(value)) counts.set(value, 0);
+    $(id).replaceChildren(checkList(byLabel([...counts].map(([value, count]) => ({ value, count, label: tv(value) }))), state.libPicked[key], renderLibrary));
+  }
+  for (const key of ["from", "to", "min", "max"]) $(`#lib-${key}`).value = state.libRange[key];
+}
+
+function clearLibraryFilters() {
+  for (const key of Object.keys(state.libRange)) state.libRange[key] = "";
+  for (const picked of Object.values(state.libPicked)) picked.clear();
+  drawFilterSheet();
+  renderLibrary();
+}
+
+// The filters in use, each with its own way out.
+function drawAppliedFilters() {
+  const { from, to, min, max } = state.libRange;
+  const applied = [];
+  const range = (label, low, high, show, keys) => {
+    if (!low && !high) return;
+    const text = low && high ? `${show(low)} – ${show(high)}` : t(low ? "from {value}" : "up to {value}", { value: show(low || high) });
+    applied.push([`${label}: ${text}`, () => keys.forEach((key) => { state.libRange[key] = ""; })]);
+  };
+  range(t("Date"), from, to, shortDate, ["from", "to"]);
+  range(t("Rating"), min, max, (value) => formatValue(Number(value), "avg_rating"), ["min", "max"]);
+  for (const picked of Object.values(state.libPicked)) for (const value of picked) applied.push([tv(value), () => picked.delete(value)]);
+  $("#lib-filter-label").textContent = applied.length ? t("Filter ({n})", { n: applied.length }) : t("Filter");
+  const box = $("#lib-applied");
+  box.hidden = !applied.length;
+  box.replaceChildren(...applied.map(([label, remove]) => h("button", {
+    type: "button", "aria-label": t("Remove the filter {filter}", { filter: label }),
+    onclick: () => { remove(); renderLibrary(); },
+  }, label, icon("close"))),
+  h("button", { type: "button", class: "ghost", text: t("Clear all"), onclick: clearLibraryFilters }));
+}
 
 function renderLibrary() {
   renderStatusTabs();
 
   // Ignores capitals and accents, so "circulo" finds "Círculo".
   const query = nameKey(state.libQuery);
-  const visible = state.books
+  const visible = sortBooks(state.books
     .filter(inCurrentTab)
-    .filter((book) => !query || nameKey(`${book.title} ${book.author || ""} ${book.saga || ""}`).includes(query))
-    .sort(SORTERS[state.libSort]);
+    .filter(inRanges)
+    .filter(matchesPicked)
+    .filter((book) => !query || nameKey(`${book.title} ${book.author || ""} ${book.saga || ""}`).includes(query)), state.libSort);
+
+  drawAppliedFilters();
+  const direction = $("#lib-direction");
+  const directionText = t(state.libSort.down ? "Descending. Click for ascending." : "Ascending. Click for descending.");
+  direction.classList.toggle("down", state.libSort.down);
+  direction.dataset.tip = directionText;
+  direction.setAttribute("aria-label", directionText);
+  $("#filter-done").textContent = t(visible.length === 1 ? "See 1 book" : "See {n} books", { n: num(visible.length) });
 
   const pages = visible.reduce((sum, book) => sum + (book.pages || 0), 0);
   $("#lib-summary").textContent = visible.length
@@ -513,12 +650,11 @@ function readingSummary(book) {
 async function changeStatus(book, status) {
   const readings = book.readings.map((reading) => ({ ...reading }));
   const open = readings.find((reading) => !reading.finished_on);
-  if (status === "read") {
-    if (open) open.finished_on = today();
-    else if (!readings.length) readings.push({ finished_on: today() });
-  }
-  // Going back to "reading" on a finished book starts a re-read.
-  if (status === "reading" && !open) readings.push({ started_on: today() });
+  // Marking as read never makes up a finish date: the reader adds it if they know it.
+  // Going back to "reading" on a finished book starts a re-read, also when the
+  // past reading has no dates.
+  const past = book.status === "read" && open && !open.started_on;
+  if (status === "reading" && (!open || past)) readings.push({ started_on: today() });
   const updated = { ...book, status, readings };
   try {
     await api(`/api/books/${book.id}`, "PUT", updated);
@@ -641,6 +777,276 @@ function nobelChallenge() {
       h("button", { type: "button", class: "ghost saga-refresh", text: t("Refresh"), onclick: () => loadNobelList(true) })));
 }
 
+// --- What to read ------------------------------------------------------------
+//
+// Suggestions from Claude, asked for only when the button is pressed. The last
+// ones stay until the next request, and dismissed ones never come back.
+
+const recForm = $("#rec-form");
+let recs = null;
+let recsLoading = false;
+let recsAsking = false;
+
+const REC_MODES = [
+  { id: "taste", label: "Based on my reading", hint: "Three safe bets and three to explore, from what you have read and how you rated it." },
+  { id: "similar", label: "Like one book", hint: "Books close to one you choose." },
+  { id: "trends", label: "What's trending", hint: "What people are reading and talking about now. Claude searches the web." },
+  { id: "surprise", label: "Surprise me", hint: "Nothing to do with what you usually read." },
+];
+const REC_LENGTHS = [
+  { id: "short", label: "Short, under 250 pages" },
+  { id: "medium", label: "Medium, 250 to 450 pages" },
+  { id: "long", label: "Long, over 450 pages" },
+];
+const REC_PRIVACY = {
+  taste: "When you press the button, Claude gets the title, author, genre, language, rating, finish date and notes of the books you have read, and the title and author of the rest. The phrases, places and who gave you each book are never sent.",
+  similar: "When you press the button, Claude gets the title, author, genre, language, rating, finish date and notes of the book you choose, and nothing about the others.",
+  other: "When you press the button, Claude gets only what you ask for here, and nothing about your books. The ones you already have are taken out afterwards, on this computer.",
+};
+const recChoice = { mode: "taste", genres: new Set(), lengths: new Set() };
+
+// Where to get a book. The shops open on a search for this title and author.
+// Free copies are added only when Open Library knows one of this very book.
+const freeCopies = new Map();
+let freeQueue = Promise.resolve();
+
+function placesToGet({ title, original_title: original, author, ol_key: olKey }) {
+  const both = encodeURIComponent([title, author].filter(Boolean).join(" "));
+  const link = (href, label, tip) => h("a", { href, target: "_blank", rel: "noopener noreferrer", "data-tip": tip, text: label });
+  const box = h("div", { class: "get-links" },
+    link(`https://www.amazon.es/s?k=${both}&i=stripbooks`, "Amazon", t("Look for this book on Amazon")),
+    link(`https://www.casadellibro.com/?query=${both}`, "Casa del Libro", t("Look for this book in Casa del Libro")));
+  const params = new URLSearchParams({ title, original_title: original || "", author: author || "", ol_key: olKey || "" }).toString();
+  if (!freeCopies.has(params)) {
+    // One at a time, so a page full of books isn't a burst of requests.
+    freeQueue = freeQueue.then(() => api(`/api/lookup/free?${params}`)).catch(() => []);
+    freeCopies.set(params, freeQueue);
+  }
+  freeCopies.get(params).then((links) => box.append(...links.map(({ name, url }) =>
+    link(url, name, t(name === "Open Library" ? "Read or borrow this book online, free" : "Download this book free, usually in English")))));
+  return box;
+}
+
+// A dropdown with several choices ticked at once.
+function openChecks(button, groups, picked) {
+  if (openFloat && openFloat.anchor === button) { closeFloat(); return; }
+  const name = button.parentElement.firstElementChild.textContent;
+  const panel = h("div", { class: "combo-panel checks-panel", role: "dialog", "aria-label": name },
+    h("div", { class: "checks-body" }, ...groups.map(({ label, options }) => h("div", {},
+      label ? h("p", { class: "combo-group", text: label }) : null,
+      checkList(options, picked, renderSuggestionForm)))),
+    h("div", { class: "date-foot" },
+      h("button", { type: "button", class: "ghost", text: t("Clear"), onclick: () => {
+        picked.clear();
+        panel.querySelectorAll("input").forEach((box) => { box.checked = false; });
+        renderSuggestionForm();
+      } }),
+      h("button", { type: "button", class: "ghost", text: t("Done"), onclick: () => closeFloat(true) })));
+  panel.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeFloat(true); }
+  });
+  showFloat(button, panel, () => button.setAttribute("aria-expanded", "false"));
+  button.setAttribute("aria-expanded", "true");
+  panel.querySelector("input").focus();
+}
+
+function openGenreChecks() {
+  openChecks($("#rec-genres"), Object.entries(state.meta.genre_options).map(([category, genres]) => ({
+    label: tv(category), options: byLabel(genres.map((value) => ({ value, label: tv(value) }))),
+  })), recChoice.genres);
+}
+
+function openLengthChecks() {
+  openChecks($("#rec-lengths"), [{ options: REC_LENGTHS.map(({ id, label }) => ({ value: id, label: t(label) })) }], recChoice.lengths);
+}
+
+function renderSuggestionForm() {
+  const modes = $("#rec-modes");
+  // Drawing the choices again would lose the keyboard's place.
+  const at = [...modes.children].indexOf(document.activeElement);
+  modes.replaceChildren(...REC_MODES.map(({ id, label }) => h("button", {
+    type: "button", "aria-pressed": String(recChoice.mode === id), text: t(label),
+    onclick: () => { recChoice.mode = id; renderSuggestionForm(); },
+  })));
+  if (at >= 0) modes.children[at].focus();
+  const summary = (button, labels, none) => button.replaceChildren(
+    h("span", { class: "combo-text", text: labels.length > 3 ? t("{n} chosen", { n: labels.length }) : labels.join(", ") || none }), icon("down"));
+  summary($("#rec-genres"), [...recChoice.genres].map(tv), t("Any genre"));
+  summary($("#rec-lengths"), REC_LENGTHS.filter(({ id }) => recChoice.lengths.has(id)).map(({ label }) => t(label).split(",")[0]), t("Any length"));
+  $("#rec-privacy").textContent = `${t(REC_MODES.find(({ id }) => id === recChoice.mode).hint)} ${t(REC_PRIVACY[recChoice.mode] || REC_PRIVACY.other)}`;
+  $("#rec-book-field").hidden = recChoice.mode !== "similar";
+  const books = $("#rec-book");
+  const chosen = books.value;
+  books.replaceChildren(h("option", { value: "", text: t("Choose a book") }),
+    ...sortBooks(state.books, { field: "title", down: false }).map((book) => h("option", { value: String(book.id), text: book.author ? `${book.title} · ${book.author}` : book.title })));
+  books.value = state.books.some((book) => String(book.id) === chosen) ? chosen : "";
+}
+
+// A clock whose hands turn while Claude chooses, with the seconds so far.
+let waitTimer = null;
+
+function showWait(waiting) {
+  clearInterval(waitTimer);
+  const box = $("#rec-wait");
+  box.hidden = !waiting;
+  if (!waiting) return;
+  const started = Date.now();
+  const web = recChoice.mode === "trends";
+  // Hidden from screen readers, which would read out every second.
+  const seconds = h("p", { class: "muted small", "aria-hidden": "true" });
+  const tick = () => { seconds.textContent = t("{n} seconds", { n: Math.round((Date.now() - started) / 1000) }); };
+  tick();
+  waitTimer = setInterval(tick, 1000);
+  box.replaceChildren(
+    s("svg", { viewBox: "0 0 64 64", class: "rec-clock", "aria-hidden": "true" },
+      s("circle", { cx: 32, cy: 32, r: 28 }),
+      ...[0, 90, 180, 270].map((turn) => s("line", { x1: 32, y1: 8, x2: 32, y2: 12, transform: `rotate(${turn} 32 32)` })),
+      s("line", { x1: 32, y1: 32, x2: 32, y2: 20, class: "rec-hour" }),
+      s("line", { x1: 32, y1: 32, x2: 32, y2: 14, class: "rec-minute" })),
+    h("div", {},
+      h("p", { class: "rec-wait-title", text: t("Claude is choosing your books…") }),
+      h("p", { class: "muted small", text: t(web ? "It is searching the web, and then each book is checked in the catalogs. It can take a couple of minutes."
+        : "Then each book is checked in the catalogs. It usually takes under a minute.") }),
+      seconds));
+}
+
+async function loadSuggestions() {
+  if (recsLoading) return;
+  recsLoading = true;
+  try {
+    recs = await api("/api/recommendations");
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    recsLoading = false;
+  }
+  if (recs && currentView() === "suggestions") renderSuggestions();
+}
+
+async function askForSuggestions(event) {
+  event.preventDefault();
+  if (recsAsking) return;
+  const problem = $("#rec-error");
+  problem.hidden = true;
+  const bookId = Number($("#rec-book").value) || null;
+  if (recChoice.mode === "similar" && !bookId) {
+    problem.textContent = t("Choose the book the suggestions should be like");
+    problem.hidden = false;
+    return;
+  }
+  recsAsking = true;
+  $("#rec-ask").disabled = true;
+  showWait(true);
+  try {
+    recs = await api("/api/recommendations", "POST", {
+      mode: recChoice.mode, book_id: bookId, mood: recForm.elements.mood.value,
+      genres: [...recChoice.genres], lengths: [...recChoice.lengths], interface: LANG,
+    });
+    if (currentView() === "suggestions") renderSuggestions();
+    else toast(t("Your suggestions are ready in What to read."));
+  } catch (error) {
+    problem.textContent = error.message;
+    problem.hidden = false;
+  } finally {
+    recsAsking = false;
+    $("#rec-ask").disabled = !(recs && recs.available);
+    showWait(false);
+  }
+}
+
+// Keeps, dismisses or restores a suggestion, then shows the lists as saved.
+async function answerSuggestion(item, action, message) {
+  try {
+    await api(`/api/recommendations/${action}`, "POST", { id: item.id });
+    recs = await api("/api/recommendations");
+    toast(t(message, { title: item.title }));
+    if (action === "keep") await refresh();
+    else if (currentView() === "suggestions") renderSuggestions();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function suggestionCard(item) {
+  const facts = [item.author, item.pub_year, item.pages ? t("{n} pages", { n: num(item.pages) }) : null].filter(Boolean).join(" · ");
+  return h("li", { class: "card rec-card" },
+    coverImage(item.cover_url, item.title),
+    h("div", { class: "rec-text" },
+      h("h4", { text: item.title }),
+      h("p", { class: "book-meta", text: facts }),
+      h("div", { class: "book-tags" },
+        item.genre ? h("span", { class: "tag", text: tv(item.genre) }) : null,
+        item.checked ? null : h("span", { class: "review-badge", "data-tip": t("The catalogs couldn't confirm this book, so check that it exists."), tabIndex: 0, text: t("Not checked") })),
+      h("p", { class: "rec-reason", text: item.reason }),
+      placesToGet(item),
+      h("div", { class: "rec-actions" },
+        h("button", { type: "button", class: "primary", text: t("I'm interested"), onclick: () => answerSuggestion(item, "keep", "Added “{title}” as Pending.") }),
+        h("button", { type: "button", class: "secondary", text: t("Not interested"), onclick: () => answerSuggestion(item, "dismiss", "“{title}” won't be suggested again.") }))));
+}
+
+function suggestionGroup(mode, kind, title, hint) {
+  const items = recs.suggestions.filter((item) => item.mode === mode && item.kind === kind);
+  if (!items.length) return null;
+  return h("section", { class: "rec-group" },
+    h("h3", { text: t(title) }), h("p", { class: "muted small", text: t(hint) }),
+    h("ul", { class: "rec-list" }, ...items.map(suggestionCard)));
+}
+
+function tasteCard() {
+  const { text, edited } = recs.taste;
+  const box = h("textarea", { rows: 8, maxLength: 1500, value: text, "aria-label": t("Your taste") });
+  const save = async (value, message) => {
+    try {
+      recs.taste = await api("/api/recommendations/taste", "PUT", { text: value });
+      toast(t(message));
+      renderSuggestions();
+    } catch (error) {
+      toast(error.message);
+    }
+  };
+  return h("section", { class: "card rec-taste" },
+    h("h3", { text: t("Your taste") }),
+    h("p", { class: "muted small", text: t(edited ? "In your own words. Claude follows this in every suggestion."
+      : "What Claude sees in your books. Correct anything that's wrong and it will follow your version.") }),
+    box,
+    h("div", { class: "rec-actions" },
+      h("button", { type: "button", class: "secondary", text: t("Save my version"), onclick: () => save(box.value, "Saved. The next suggestions will follow it.") }),
+      edited ? h("button", { type: "button", class: "ghost", text: t("Let Claude write it again"), onclick: () => save("", "Claude will write it with the next suggestions.") }) : null));
+}
+
+function dismissedList() {
+  if (!recs.dismissed.length) return null;
+  return h("details", { class: "rec-dismissed" },
+    h("summary", { text: t("Not interested · {n}", { n: num(recs.dismissed.length) }) }),
+    h("ul", {}, ...recs.dismissed.map((item) => h("li", {}, `${item.title} · ${item.author} `,
+      h("button", { type: "button", class: "ghost", text: t("Bring back"), onclick: () => answerSuggestion(item, "restore", "“{title}” is back in your suggestions.") })))));
+}
+
+function renderSuggestions() {
+  renderSuggestionForm();
+  if (!recs) {
+    $("#rec-ask").disabled = true;
+    loadSuggestions();
+    return;
+  }
+  $("#rec-ask").disabled = recsAsking || !recs.available;
+  if (!recs.available) {
+    $("#rec-error").textContent = t("Claude Code isn't installed on this computer");
+    $("#rec-error").hidden = false;
+  }
+  const groups = [
+    suggestionGroup("taste", "safe", "Safe bets", "Close to what you rate highest."),
+    suggestionGroup("taste", "explore", "To explore", "Something new, with a link to what you like."),
+    ...REC_MODES.slice(1).map(({ id, label, hint }) => suggestionGroup(id, "explore", label, hint)),
+  ].filter(Boolean);
+  $("#rec-results").replaceChildren(...[
+    ...(groups.length ? groups : [h("div", { class: "empty card", text: t("No suggestions yet. Press Suggest books to get some.") })]),
+    // It only plays a part in suggestions based on the reader's books.
+    recs.taste.text ? tasteCard() : null,
+    dismissedList(),
+  ].filter(Boolean));
+}
+
 // --- A book's own page -----------------------------------------------------
 
 function detailRow(label, value) {
@@ -653,12 +1059,12 @@ function readingDays(reading) {
   return Math.round((parseDay(reading.finished_on) - parseDay(reading.started_on)) / DAY_MS) + 1;
 }
 
-function readingItem(reading, index) {
+function readingItem(reading, index, read) {
   const days = readingDays(reading);
   let when;
   if (reading.started_on && reading.finished_on) when = `${shortDate(reading.started_on)} – ${shortDate(reading.finished_on)}`;
   else if (reading.finished_on) when = t("Finished {date}", { date: shortDate(reading.finished_on) });
-  else if (reading.started_on) when = t("Started {date}, not finished", { date: shortDate(reading.started_on) });
+  else if (reading.started_on) when = t(read ? "Started {date}, no finish date" : "Started {date}, not finished", { date: shortDate(reading.started_on) });
   else when = t("No dates");
   const extra = [days ? t(days === 1 ? "1 day" : "{n} days", { n: num(days) }) : null, reading.place, tv(reading.format)].filter(Boolean).join(" · ");
   return h("li", { class: "reading-item" },
@@ -730,7 +1136,7 @@ function renderBookPage() {
   // One card that fits on screen: actions top right, the book on the left,
   // its readings and notes in a column on the right.
   const readings = book.readings.length
-    ? h("ol", { class: "reading-items" }, ...book.readings.map(readingItem))
+    ? h("ol", { class: "reading-items" }, ...book.readings.map((reading, index) => readingItem(reading, index, book.status === "read")))
     : h("p", { class: "muted small", text: t("No readings yet. Use Edit to add when you started and finished it.") });
   page.replaceChildren(
     h("div", { class: "sheet-bar" },
@@ -756,22 +1162,24 @@ function renderBookPage() {
             book.quote ? h("blockquote", { class: "book-quote-large", text: `“${book.quote}”` }) : null)),
         details.length
           ? h("dl", { class: "details" }, ...details)
-          : h("p", { class: "muted small details-empty", text: t("No details yet. Use Edit to add them.") })),
+          : h("p", { class: "muted small details-empty", text: t("No details yet. Use Edit to add them.") }),
+        h("section", { class: "book-notes book-synopsis" }, h("h3", { class: "side-title", text: t("Synopsis") }),
+          book.synopsis
+            ? h("p", { text: book.synopsis })
+            : h("button", { type: "button", class: "secondary synopsis-button", onclick: (event) => synopsisIntoBook(book, event.currentTarget) }, icon("download"), t("Get a synopsis")))),
       h("aside", { class: "book-side" },
         h("section", {},
           h("h3", { class: "side-title", text: book.readings.length > 1 ? t("Readings · {n}", { n: book.readings.length }) : t("Readings") }),
           readings),
-        book.notes
-          ? h("section", { class: "book-notes" }, h("h3", { class: "side-title", text: t("Notes") }), h("p", { text: book.notes }))
-          : h("section", { class: "book-notes" }, h("h3", { class: "side-title", text: t("Notes") }),
-            h("p", { class: "muted small", text: t("No notes yet. A synopsis can help you remember what it's about.") }),
-            h("button", { type: "button", class: "secondary synopsis-button", onclick: (event) => synopsisIntoBook(book, event.currentTarget) }, icon("download"), t("Get a synopsis"))))));
+        h("section", {}, h("h3", { class: "side-title", text: t("Where to get it") }), placesToGet(book)),
+        h("section", { class: "book-notes" }, h("h3", { class: "side-title", text: t("Notes") }),
+          book.notes ? h("p", { text: book.notes }) : h("p", { class: "muted small", text: t("No notes yet.") })))));
 }
 
 // --- Synopses ------------------------------------------------------------------
 //
 // A short description from the catalogs, to remember what a book is about,
-// handy for the ones still pending. It goes into the book's notes.
+// handy for the ones still pending. It has its own place and never touches the notes.
 
 function fetchSynopsis({ title, author, ol_key: olKey }) {
   const params = new URLSearchParams({ title });
@@ -780,7 +1188,7 @@ function fetchSynopsis({ title, author, ol_key: olKey }) {
   return api(`/api/lookup/synopsis?${params}`);
 }
 
-// In the edit form: the synopsis is added under any notes already there.
+// In the edit form. One that's already there is only replaced after asking.
 // Like the saga lookup, an answer for a dialog that has since been closed or
 // opened on another book is dropped.
 let synopsisToken = 0;
@@ -806,10 +1214,18 @@ async function synopsisIntoForm() {
       status.textContent = note ? t(note) : t("No synopsis found for this book. You can write one yourself.");
       return;
     }
-    const notes = form.elements.notes.value.trim();
-    form.elements.notes.value = notes ? `${notes}\n\n${synopsis}` : synopsis;
-    status.textContent = t("Synopsis from {source} added to the notes. Check it before saving.", { source });
-    updateWarnings();
+    const written = form.elements.synopsis.value.trim();
+    if (written && written !== synopsis && !(await askConfirm({
+      title: t("Replace the synopsis?"),
+      message: t("This book already has one. Your notes stay as they are."),
+      confirmLabel: t("Replace"),
+    }))) {
+      status.textContent = "";
+      return;
+    }
+    if (token !== synopsisToken) return;
+    form.elements.synopsis.value = synopsis;
+    status.textContent = t("Synopsis from {source}. Check it before saving.", { source });
   } catch (error) {
     if (token === synopsisToken) status.textContent = t("{error}. You can write one yourself.", { error: error.message });
   } finally {
@@ -817,9 +1233,9 @@ async function synopsisIntoForm() {
   }
 }
 
-// On the book's page: saved straight into its notes, which are empty there.
+// On the book's page: saved straight away, only when the book has none.
 // The book is read again after the wait, so a change saved meanwhile is kept,
-// and nothing is written if notes were added in the meantime.
+// and nothing is written if a synopsis was added in the meantime.
 async function synopsisIntoBook(book, button) {
   button.disabled = true;
   try {
@@ -831,12 +1247,9 @@ async function synopsisIntoBook(book, button) {
     await refresh();
     const current = state.books.find((item) => item.id === book.id);
     if (!current) return;
-    if (current.notes) {
-      toast(t("This book has notes now, so the synopsis wasn't added."));
-      return;
-    }
-    await api(`/api/books/${book.id}`, "PUT", { ...current, notes: synopsis });
-    toast(t("Synopsis from {source} saved in the notes.", { source }));
+    if (current.synopsis) return;
+    await api(`/api/books/${book.id}`, "PUT", { ...current, synopsis });
+    toast(t("Synopsis from {source} saved.", { source }));
     await refresh();
   } catch (error) {
     toast(error.message);
@@ -914,6 +1327,24 @@ function authorChanged() {
   }
 }
 
+// What the form held when it was opened, to know if anything would be lost.
+let formAtStart = "";
+const formContent = () => JSON.stringify(bookFromForm());
+const hasUnsavedChanges = () => $("#book-dialog").open && formContent() !== formAtStart;
+
+// Every way out of the form without saving comes through here.
+async function leaveBookDialog() {
+  if ($("#confirm-dialog").open) return;
+  if (hasUnsavedChanges() && !(await askConfirm({
+    title: t("Leave without saving?"),
+    message: t("What you changed in this book will be lost."),
+    confirmLabel: t("Leave without saving"),
+    cancelLabel: t("Keep editing"),
+    danger: true,
+  }))) return;
+  $("#book-dialog").close();
+}
+
 function openBookDialog(book) {
   state.editingBook = book;
   lookupToken++;
@@ -947,6 +1378,7 @@ function openBookDialog(book) {
   $("#synopsis-status").textContent = "";
   $("#saga-status").textContent = "";
   updateWarnings();
+  formAtStart = formContent();
   $("#book-dialog").showModal();
   (book ? form.elements.title : $("#lookup-q")).focus();
   // Books saved before Nobel marking existed get checked when they are opened.
@@ -1330,9 +1762,12 @@ async function lookUpAuthor(name) {
   try {
     const { country, nobel } = await api(`/api/lookup/author?author=${encodeURIComponent(name)}`);
     if (token !== lookupToken) return;
+    // Details filled in by the app alone don't count as the reader's changes.
+    const untouched = !hasUnsavedChanges();
     if (country && !form.elements.country.value) setField("country", country);
     // A tick the user changed while this was loading stays as they left it.
     if (nobelState === null && nobel !== null) setNobel(nobel);
+    if (untouched) formAtStart = formContent();
     if (country || nobel !== null) message = "";
   } catch (error) {
     if (token !== lookupToken) return;
@@ -1358,6 +1793,19 @@ async function saveBook(event) {
   if (!validateForm(form)) return;
   try {
     const book = { ...bookFromForm(), reviewed: true };
+    if (state.editingBook) {
+      // Saving writes every field, so a form opened before a change elsewhere would undo it.
+      const now = (await api("/api/books")).find((item) => item.id === state.editingBook.id);
+      if (now && JSON.stringify(now) !== JSON.stringify(state.editingBook)) {
+        const overwrite = await askConfirm({
+          title: t("Overwrite the newer data?"),
+          message: t("This book changed somewhere else after you opened this form. If you save, those changes are replaced by what you see here."),
+          confirmLabel: t("Overwrite"),
+          danger: true,
+        });
+        if (!overwrite) return;
+      }
+    }
     const saved = state.editingBook
       ? await api(`/api/books/${state.editingBook.id}`, "PUT", book)
       : await api("/api/books", "POST", book);
@@ -1396,13 +1844,10 @@ function prefillDates() {
   const rows = [...document.querySelectorAll(".reading-row")];
   const finishedInput = (row) => row.querySelector('[data-field="finished_on"]');
   const open = rows.find((row) => !finishedInput(row).value);
-  if (status === "read") {
-    if (open) {
-      finishedInput(open).value = today();
-      markDate(finishedInput(open));
-    } else if (!rows.length) addReadingRow({ finished_on: today() });
-  }
-  if (status === "reading" && !open) addReadingRow({ started_on: today() });
+  // A row for the place and format. The dates stay empty until the reader fills them in.
+  if (status === "read" && !rows.length) addReadingRow();
+  const past = state.editingBook && state.editingBook.status === "read" && open && !open.querySelector('[data-field="started_on"]').value;
+  if (status === "reading" && (!open || past)) addReadingRow({ started_on: today() });
 }
 
 // --- Kobo sync -------------------------------------------------------------
@@ -1558,6 +2003,10 @@ function drawDashboard() {
   // The daily tracker needs one year. With Any year it steps aside, and the
   // other charts close up around the space.
   const shown = state.widgets.filter((widget) => !(widget.kind === "calendar" && state.stats.get(widget.id).noYear));
+  // The map and the people share the last row.
+  const place = (widget) => (isMap(widget) ? 1 : widget.kind === "people" ? 2 : 0);
+  shown.sort((a, b) => place(a) - place(b));
+  grid.classList.toggle("no-tracker", shown.length < state.widgets.length);
   grid.replaceChildren(...shown.map(widgetCard));
   // Column charts need the card's real width, known only once it is in the page.
   shown.forEach((widget) => drawWidgetBody(widget));
@@ -1623,14 +2072,16 @@ function widgetTitle(widget, data) {
 
 // Where each chart sits in the fixed layout: the tracker in a tall column on
 // the left, the rest around it.
+// Where each card goes in the dashboard's grid of twelve columns. Rows are
+// always full: the tracker stands beside the first two.
+const AREAS = { calendar: "area-tracker", donut: "area-small", people: "area-side", heat: "area-full" };
+
+const isMap = (widget) => state.stats.get(widget.id).kind === "map";
+
 function layoutClass(widget) {
-  if (widget.kind === "calendar") return "area-tracker";
-  if (widget.kind === "donut") return "area-half";
-  if (widget.kind === "people") return "area-third";
-  if (widget.kind === "heat") return "area-full";
-  if (widget.kind === "dots") return "area-two-thirds";
-  if (widget.kind === "stack") return "area-wide";
-  return "area-full";
+  if (isMap(widget)) return "area-map";
+  if (widget.kind === "stack") return widget.dimension === "genre" ? "area-main" : "area-half";
+  return AREAS[widget.kind] || "area-half";
 }
 
 function widgetCard(widget) {
@@ -2124,7 +2575,8 @@ function stackChart(data) {
   if (!books.length) return noBooks();
   const groups = data.ordered ? data.groups : data.groups.filter((group) => group.books.length);
   const most = Math.max(...groups.map((group) => group.books.length));
-  const slab = Math.max(3, Math.min(12, Math.floor((230 - most * 2) / most)));
+  if (groups.length > 8) return bookRows(groups, most, books.length <= KEYBOARD_MARK_LIMIT);
+  const slab = Math.max(3, Math.min(9, Math.floor((150 - most * 2) / most)));
   const longest = Math.max(...books.map((book) => book.pages || 0)) || 1;
   const focusable = books.length <= KEYBOARD_MARK_LIMIT;
   const piles = groups.map((group) => h("div", { class: "pile" },
@@ -2139,15 +2591,26 @@ function stackChart(data) {
       return element;
     })),
     h("span", { class: "pile-label", text: tv(group.label), "data-tip": tv(group.label) })));
-  // Long names in narrow columns are slanted, so they stay whole. The room
-  // below and to the left follows the longest and the first name.
-  const slanted = piles.length > 8;
-  const names = groups.map((group) => tv(group.label).length);
-  const below = slanted ? Math.min(150, Math.round(Math.max(...names) * 4.3) + 14) : 0;
-  const before = slanted ? Math.min(130, Math.round(names[0] * 5)) : 0;
-  return h("div", { class: `stack-chart${slanted ? " slanted" : ""}`, style: slanted ? `padding-left:${before}px` : "" },
-    h("div", { class: "piles", style: `grid-template-columns:repeat(${piles.length}, minmax(0, 1fr));${slanted ? `margin-bottom:${below}px` : ""}`, role: "img", "aria-label": t("Each book is a slab in its group's pile. Use the Table button for the numbers.") }, ...piles),
+  return h("div", { class: "stack-chart" },
+    h("div", { class: "piles", style: `grid-template-columns:repeat(${piles.length}, minmax(0, 1fr))`, role: "img", "aria-label": t("Each book is a slab in its group's pile. Use the Table button for the numbers.") }, ...piles),
     formatLegend(books.map((book) => book.format)));
+}
+
+// Many groups, like genres: a line each, so every name reads straight. All
+// blocks are the same width, so the lines can be compared at a glance.
+function bookRows(groups, most, focusable) {
+  return h("div", { class: "stack-chart" },
+    h("div", { class: "book-rows", role: "group", "aria-label": t("Each block is a book, in its group's line. Use the Table button for the numbers.") },
+      ...groups.map((group) => h("div", { class: "book-row" },
+        h("span", { class: "book-row-name", text: tv(group.label), "data-tip": tv(group.label) }),
+        h("div", { class: "book-row-books" },
+          ...group.books.map((book) => {
+            const block = h("span", { class: `block ${formatClass(book.format)}`, style: `width:min(20px, calc((100% - 26px) / ${most}))` });
+            attachBookTip(block, book, focusable);
+            return block;
+          }),
+          h("span", { class: "book-row-count", text: num(group.books.length) }))))),
+    formatLegend(groups.flatMap((group) => group.books.map((book) => book.format))));
 }
 
 // A bookcase per group: standing spines, taller for longer books, ten to a shelf.
@@ -2181,10 +2644,10 @@ function shelfChart(data) {
 function decadeChart(data, width) {
   const groups = data.groups;
   if (!groups.some((group) => group.books.length)) return noBooks();
-  const margin = { top: 18, right: 4, bottom: 24, left: 4 };
+  const margin = { top: 18, right: 4, bottom: 36, left: 4 };
   const band = (width - margin.left - margin.right) / groups.length;
   const perRow = band >= 44 ? 3 : band >= 30 ? 2 : 1;
-  const size = Math.max(5, Math.min(11, Math.floor((band - 6) / perRow) - 2));
+  const size = Math.max(5, Math.min(9, Math.floor((band - 6) / perRow) - 2));
   const step = size + 2;
   const rowsOf = (count) => Math.ceil(count / perRow);
   const tallest = Math.max(1, ...groups.map((group) => rowsOf(group.books.length)));
@@ -2194,7 +2657,7 @@ function decadeChart(data, width) {
   const labelEvery = Math.max(1, Math.ceil(34 / band));
   const svg = s("svg", { class: "units-chart", width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
     "aria-label": t("Each square is a book, in the column of its publication decade. Use the Table button for the numbers.") });
-  svg.append(s("rect", { class: "shelf", x: margin.left, y: base + 1, width: width - margin.left - margin.right, height: 3 }));
+  svg.append(s("rect", { class: "shelf", x: margin.left, y: base + 1, width: width - margin.left - margin.right, height: 2 }));
   const focusable = groups.reduce((sum, group) => sum + group.books.length, 0) <= KEYBOARD_MARK_LIMIT;
   groups.forEach((group, position) => {
     const center = margin.left + band * (position + 0.5);
@@ -2212,7 +2675,7 @@ function decadeChart(data, width) {
       svg.append(count);
     }
     if (position % labelEvery === 0) {
-      const label = s("text", { class: "units-label", x: center, y: height - 7, "text-anchor": "middle" });
+      const label = s("text", { class: "units-label", x: center, y: base + 17, "text-anchor": "middle" });
       label.textContent = String(group.key);
       svg.append(label);
     }
@@ -2234,7 +2697,8 @@ function heatChart(data, width) {
   const thisYear = new Date().getFullYear();
   const left = 28;
   const top = 18;
-  const cell = Math.max(6, Math.min(16, Math.floor((width - left - 4) / 100)));
+  // Not rounded, so the row ends exactly where the card does.
+  const cell = Math.max(6, Math.min(16, (width - left - 4) / 100));
   const gridWidth = cell * 100;
   const rows = lastCentury - firstCentury + 1;
   const height = top + rows * (cell + 6) + 4;
@@ -2318,10 +2782,10 @@ function donutChart(data) {
   const rows = data.rows.filter((row) => row.value > 0);
   if (!rows.length) return noBooks();
   const total = rows.reduce((sum, row) => sum + row.value, 0);
-  const size = 168;
+  const size = 128;
   const center = size / 2;
-  const outer = 80;
-  const inner = 54;
+  const outer = 62;
+  const inner = 43;
   const svg = s("svg", { class: "donut", width: size, height: size, viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": t("Donut chart. The list beside it has the values.") });
   let angle = 0;
   rows.forEach((row, index) => {
@@ -2336,7 +2800,7 @@ function donutChart(data) {
   });
   const middle = s("text", { class: "donut-total", x: center, y: center + 4, "text-anchor": "middle" });
   middle.textContent = num(total);
-  const unit = s("text", { class: "donut-unit", x: center, y: center + 22, "text-anchor": "middle" });
+  const unit = s("text", { class: "donut-unit", x: center, y: center + 19, "text-anchor": "middle" });
   unit.textContent = metricUnit(total, data.metric);
   svg.append(middle, unit);
   return h("div", { class: "donut-chart" }, svg,
@@ -2379,9 +2843,7 @@ function peopleChart(data) {
   if (!data.people.length) {
     return h("div", { class: "chart-empty", text: t("Nobody yet. Fill in “Who or where it came from” on a book.") });
   }
-  const most = Math.max(...data.people.map((person) => person.books));
   return h("div", { class: "people" },
-    h("div", { class: "people-head" }, h("span", { text: t("Person") }), h("span", { text: t("Books") }), h("span", { text: t("Average rating") })),
     ...data.people.map((person) => {
       const kinds = [
         person.gifts ? t(person.gifts === 1 ? "1 gift" : "{n} gifts", { n: num(person.gifts) }) : null,
@@ -2389,9 +2851,7 @@ function peopleChart(data) {
       ].filter(Boolean).join(" · ");
       return h("div", { class: "person" },
         h("div", { class: "person-name" }, h("strong", { text: person.name }), h("span", { class: "muted", text: kinds })),
-        h("div", { class: "person-books" },
-          h("div", { class: "person-bar", style: `width:calc((100% - 32px) * ${person.books / most})` }),
-          h("span", { text: num(person.books) })),
+        h("div", { class: "person-books", text: t(person.books === 1 ? "1 book" : "{n} books", { n: num(person.books) }) }),
         person.avg_rating === null
           ? h("span", { class: "muted small", text: t("Not rated") })
           : ratingStars(person.avg_rating));
@@ -2445,13 +2905,14 @@ function trackerSegments(data, year) {
 function trackerChart(data) {
   const year = Number(data.year);
   const cell = 21;
+  const tall = 12;
   const gap = 6;
   const left = 22;
   const top = 20;
   const width = left + 12 * cell + 11 * gap + 2;
-  const height = top + 31 * cell + 2;
+  const height = top + 31 * tall + 2;
   const xOf = (month) => left + month * (cell + gap) + 1;
-  const yOf = (day) => top + (day - 1) * cell + 1;
+  const yOf = (day) => top + (day - 1) * tall + 1;
   const svg = s("svg", {
     class: "tracker", width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
     "aria-label": t("Daily reading tracker for {year}. Use the Table button for the dates.", { year }),
@@ -2461,15 +2922,15 @@ function trackerChart(data) {
     const label = s("text", { class: "tracker-month", x: xOf(month) + cell / 2, y: 12, "text-anchor": "middle" });
     label.textContent = letter;
     svg.append(label);
-    // The empty grid: one square per day of the month.
+    // The empty grid: one box per day of the month.
     const days = daysInMonth(year, month);
-    svg.append(s("rect", { class: "tracker-paper", x: xOf(month), y: yOf(1), width: cell, height: days * cell }));
+    svg.append(s("rect", { class: "tracker-paper", x: xOf(month), y: yOf(1), width: cell, height: days * tall }));
     for (let day = 2; day <= days; day++) {
       svg.append(s("line", { class: "tracker-rule", x1: xOf(month), x2: xOf(month) + cell, y1: yOf(day), y2: yOf(day) }));
     }
   });
-  for (let day = 1; day <= 31; day++) {
-    const label = s("text", { class: "tracker-day", x: left - 6, y: yOf(day) + cell / 2 + 3.5, "text-anchor": "end" });
+  for (const day of [1, 5, 10, 15, 20, 25, 30]) {
+    const label = s("text", { class: "tracker-day", x: left - 6, y: yOf(day) + tall / 2 + 3.5, "text-anchor": "end" });
     label.textContent = day;
     svg.append(label);
   }
@@ -2481,7 +2942,7 @@ function trackerChart(data) {
       const reading = data.readings[segment.index];
       const x = xOf(month) + segment.lane * laneWidth;
       const y = yOf(segment.from);
-      const h2 = (segment.to - segment.from + 1) * cell;
+      const h2 = (segment.to - segment.from + 1) * tall;
       const group = s("g", { class: `tracker-reading tone-${segment.index % TRACKER_TONES}${reading.ongoing ? " ongoing" : ""}` },
         s("rect", { class: "tracker-fill", x, y, width: laneWidth, height: h2 }));
       for (let day = segment.from + 1; day <= segment.to; day++) {
@@ -3209,6 +3670,15 @@ function showSettings(settings) {
     ...byLabel(settings.languages.map((value) => ({ value, label: tv(value) }))).map(({ value, label }) => h("option", { value, text: label })));
   select.value = settings.search_language;
   $("#spain-isbn").checked = settings.spain_isbn;
+  const suggestions = $("#suggestions-on");
+  suggestions.checked = settings.suggestions;
+  // Without Claude Code it can't be turned on, but it can always be turned off.
+  suggestions.disabled = !settings.claude_installed && !settings.suggestions;
+  $("#claude-missing").hidden = settings.claude_installed === true;
+  // The page is always the newest, but a server started before an update can't answer yet.
+  $("#claude-missing").textContent = settings.claude_installed === undefined
+    ? t("The app was updated while it was open. Close it, start it again and reload this page to use this.")
+    : t("Claude Code isn't installed on this computer. Install it and sign in to use this.");
   $("#google-key").value = "";
   $("#google-key-status").textContent = settings.google_books_key_set
     ? t("Used in searches. Your key ending in …{end} is saved. Paste a new one to replace it.", { end: settings.google_books_key_end })
@@ -3271,7 +3741,20 @@ function wire() {
   $("#kobo-all").addEventListener("click", () => selectAllKobo(true));
   $("#kobo-none").addEventListener("click", () => selectAllKobo(false));
   $("#kobo-apply").addEventListener("click", applyKobo);
-  $("#dialog-close").addEventListener("click", () => $("#book-dialog").close());
+  $("#dialog-close").addEventListener("click", leaveBookDialog);
+  $("#book-dialog").addEventListener("cancel", (event) => {
+    if (event.target !== event.currentTarget) return;
+    event.preventDefault();
+    leaveBookDialog();
+  });
+  // The browser closes a dialog on a second Escape without asking, so the key is handled here.
+  $("#book-dialog").addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
+    leaveBookDialog();
+  });
+  // Closing or reloading the tab: browsers only allow their own message here.
+  window.addEventListener("beforeunload", (event) => { if (hasUnsavedChanges()) event.preventDefault(); });
   $("#lookup-form").addEventListener("submit", runLookup);
   form.addEventListener("submit", saveBook);
   form.elements.status.addEventListener("change", prefillDates);
@@ -3294,6 +3777,9 @@ function wire() {
   $("#add-reading").addEventListener("click", () => { addReadingRow(); updateWarnings(); });
   $("#detect-saga").addEventListener("click", () => detectSaga(false));
   $("#get-synopsis").addEventListener("click", synopsisIntoForm);
+  recForm.addEventListener("submit", askForSuggestions);
+  $("#rec-genres").addEventListener("click", openGenreChecks);
+  $("#rec-lengths").addEventListener("click", openLengthChecks);
   form.addEventListener("input", updateWarnings);
   form.addEventListener("change", updateWarnings);
 
@@ -3330,6 +3816,11 @@ function wire() {
   $("#settings-sheet").addEventListener("click", (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); });
   $("#sagas-toggle-all").addEventListener("click", toggleAllSagas);
   $("#search-language").addEventListener("change", (event) => saveSettings({ search_language: event.target.value }, t("Search language saved.")));
+  $("#suggestions-on").addEventListener("change", async (event) => {
+    const on = event.target.checked;
+    await saveSettings({ suggestions: on }, t(on ? "Suggestions turned on." : "Suggestions turned off."));
+    await refresh();
+  });
   $("#spain-isbn").addEventListener("change", (event) => saveSettings({ spain_isbn: event.target.checked }, t("Catalogs saved.")));
   $("#google-key-save").addEventListener("click", saveGoogleKey);
   $("#google-key").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); saveGoogleKey(); } });
@@ -3337,7 +3828,18 @@ function wire() {
   settingsForm.addEventListener("submit", (event) => event.preventDefault());
 
   $("#lib-query").addEventListener("input", (event) => { state.libQuery = event.target.value; renderLibrary(); });
-  $("#lib-sort").addEventListener("change", (event) => { state.libSort = event.target.value; renderLibrary(); });
+  $("#lib-sort").addEventListener("change", (event) => {
+    state.libSort = { field: event.target.value, down: SORT_DOWN_FIRST.includes(event.target.value) };
+    renderLibrary();
+  });
+  $("#lib-direction").addEventListener("click", () => { state.libSort.down = !state.libSort.down; renderLibrary(); });
+  for (const key of ["from", "to", "min", "max"]) {
+    $(`#lib-${key}`).addEventListener("input", (event) => { state.libRange[key] = event.target.value; renderLibrary(); });
+  }
+  $("#lib-clear").addEventListener("click", clearLibraryFilters);
+  $("#lib-open-filters").addEventListener("click", () => { drawFilterSheet(); $("#filter-sheet").showModal(); });
+  for (const id of ["#filter-close", "#filter-done"]) $(id).addEventListener("click", () => $("#filter-sheet").close());
+  $("#filter-sheet").addEventListener("click", (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); });
 
   for (const key of ["year", "status", "category", "genre", "country"]) {
     $(`#f-${key}`).addEventListener("change", (event) => {
@@ -3345,6 +3847,11 @@ function wire() {
       loadDashboard();
     });
   }
+
+  document.addEventListener("visibilitychange", refreshIfChanged);
+  window.addEventListener("focus", refreshIfChanged);
+  // A dialog held the update back, so look again once it closes.
+  document.addEventListener("close", refreshIfChanged, true);
 
   let resizeTimer;
   window.addEventListener("resize", () => {

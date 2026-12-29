@@ -268,6 +268,36 @@ class Rereads(unittest.TestCase):
         result = store.summary(self.conn, {"status": "reading"})
         self.assertEqual((result["books"], result["reads"], result["pages"]), (1, 0, 50))
 
+    def test_a_read_book_without_dates_keeps_its_format_and_reading(self):
+        store.create_book(self.conn, {"title": "Undated", "status": "read", "pages": 50, "genre": "Fantasy",
+                                      "readings": [{"format": "Audiobook", "place": "Madrid"}]})
+        self.assertEqual(self.one("format", "reads"), {"Ebook": 2, "Paper": 1, "Audiobook": 1})
+        self.assertEqual(self.one("place", "books"), {"Madrid": 1})
+        result = store.summary(self.conn, {})
+        self.assertEqual((result["books"], result["reads"], result["pages"]), (3, 4, 550))
+        books = store.book_groups(self.conn, "genre", {})["groups"][0]["books"]
+        self.assertEqual({book["title"]: book["format"] for book in books},
+                         {"Twice": "Ebook", "Once": "Ebook", "Undated": "Audiobook"})
+        # Without a date it belongs to no year.
+        self.assertEqual(store.summary(self.conn, {"year": "2026"})["books"], 2)
+
+
+class Synopsis(unittest.TestCase):
+    def test_synopsis_and_notes_are_kept_apart(self):
+        conn = make_conn()
+        book = store.create_book(conn, {"title": "Example", "notes": "Mine."})
+        store.update_book(conn, book["id"], dict(book, synopsis="From a catalog."))
+        saved = store.get_book(conn, book["id"])
+        self.assertEqual((saved["notes"], saved["synopsis"]), ("Mine.", "From a catalog."))
+
+    def test_upgrade_keeps_the_notes(self):
+        conn = make_conn()
+        store.create_book(conn, {"title": "Example", "notes": "Mine."})
+        conn.executescript("PRAGMA user_version = 17;")
+        store.init_db(conn)
+        self.assertEqual(store.schema_version(conn), store.SCHEMA_VERSION)
+        self.assertEqual(store.list_books(conn)[0]["notes"], "Mine.")
+
 
 VERSION_1_SCHEMA = """
 CREATE TABLE books (
