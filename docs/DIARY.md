@@ -7,7 +7,7 @@ Updated with the `diary` skill (`/diary`). New sessions load "Pick up here" and 
 _Last updated: 2026-12-29, branch `develop`._
 
 - **Next step:** ask the user whether searching for books works again. On 2026-12-29 it didn't, maybe because of their slow connection, and they asked to be asked again. Then ask how the new look, the library filters and the first real suggestions feel, and whether to release to `main`.
-- Committed on `develop` on 2026-12-29 and approved for push to `develop`: the visual review, book suggestions (off by default, turned on in Settings), the synopsis in its own field, library sorting and filters, compact cards, and warnings before losing or overwriting changes. All 307 tests pass.
+- Committed on `develop` on 2026-12-29 and pushed (`44c961b`): the visual review, book suggestions (off by default, turned on in Settings), the synopsis in its own field, library sorting and filters, compact cards, and warnings before losing or overwriting changes. All 307 tests pass.
 - `main` is `e79623c`, released on 2026-12-03. It has none of the above.
 - The real library is at schema 18. After a change to a Python file, the user must stop the server (Ctrl+C), start it again and reload the page.
 - **The GitHub repo is public.** Never push without explicit approval for that specific push, and run the `audit` skill first. No Claude attribution in commits or pull requests. Check stand-in titles in tests and docs against the library first.
@@ -90,6 +90,10 @@ _Last updated: 2026-12-29, branch `develop`._
 - `author_nobel` is unknown (NULL) until the author is looked up, which is different from 0 (no prize). Any Nobel counts, not only Literature, and the user can correct the checkbox.
 
 ## Log
+
+### 2026-12-29: License
+
+- Added the MIT license at the user's request, under their public GitHub name, and a line in the README.
 
 ### 2026-12-29: Suggestions are opt-in
 

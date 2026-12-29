@@ -71,3 +71,7 @@ python3 -B -m unittest discover -s tests -t .
 **Add a breakdown to the dashboard:** add one entry to `DIMENSIONS` in `store.py`. To show it as a chart, add it to `DASHBOARD_LAYOUT` too, with a migration in `init_db` so existing libraries get it. If it needs data the app doesn't store yet, also add a column with a migration, its name in `BOOK_COLUMNS`, and a field in `static/index.html`.
 
 **Project diary:** `docs/DIARY.md` holds progress, decisions and pending work. In Claude Code, `/diary` updates it and new sessions load it automatically.
+
+## License
+
+[MIT](LICENSE): anyone can use, change and share this code, as long as they keep the copyright notice.
